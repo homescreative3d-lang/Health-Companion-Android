@@ -216,6 +216,12 @@ private fun IndividualDashboard(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var exactAccess by remember { mutableStateOf(android.os.Build.VERSION.SDK_INT < 31) }
+    var notificationAccess by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 33 ||
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
     val scope = rememberCoroutineScope()
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -248,6 +254,8 @@ private fun IndividualDashboard(
                 }
             }
             exactAccess = com.healthcompanion.android.reminders.ReminderScheduler(context).canScheduleExactAlarms()
+            notificationAccess = Build.VERSION.SDK_INT < 33 ||
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         } catch (e: Exception) {
             error = "Couldn't load your care plan. Check your connection and try again."
         } finally {
@@ -269,17 +277,17 @@ private fun IndividualDashboard(
             }
             TextButton(onClick = onSignOut) { Text("Sign out") }
         }
-        if (!exactAccess) {
+        if (!exactAccess || !notificationAccess) {
             Card(Modifier.fillMaxWidth().padding(top = 16.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("Enable exact alarms", style = MaterialTheme.typography.titleMedium)
-                    Text("Android needs special access to deliver scheduled reminders accurately.")
+                    Text("Enable reminder access", style = MaterialTheme.typography.titleMedium)
+                    Text("Allow notifications and exact alarms so scheduled medicine reminders can be delivered.")
                     Button(
                         onClick = {
                             if (Build.VERSION.SDK_INT >= 33 &&
                                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
                             ) notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            onRequestExactAlarm()
+                            if (!exactAccess) onRequestExactAlarm()
                         },
                         modifier = Modifier.padding(top = 8.dp)
                     ) { Text("Enable reminder access") }
