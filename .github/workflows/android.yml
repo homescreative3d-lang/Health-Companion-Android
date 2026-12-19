@@ -67,8 +67,8 @@ jobs:
           path = Path("app/build.gradle")
           source = path.read_text()
           code = int(os.environ["GITHUB_RUN_NUMBER"])
-          source = re.sub(r'versionCode\\s+\\d+', f'versionCode {code}', source, count=1)
-          source = re.sub(r'versionName\\s+"[^"]+"', f'versionName "1.0.{code}"', source, count=1)
+          source = re.sub(r'versionCode\s+\d+', f'versionCode {code}', source, count=1)
+          source = re.sub(r'versionName\s+"[^"]+"', f'versionName "1.0.{code}"', source, count=1)
           path.write_text(source)
           PY
 
@@ -91,8 +91,8 @@ jobs:
                   }
               }
           '''
-          source = source.replace("    buildTypes {", signing + "\\n    buildTypes {", 1)
-          source = source.replace("        release {", "        release {\\n            signingConfig signingConfigs.internalRelease", 1)
+          source = source.replace("    buildTypes {", signing + "\n    buildTypes {", 1)
+          source = source.replace("        release {", "        release {\n            signingConfig signingConfigs.internalRelease", 1)
           path.write_text(source)
           PY
             ./gradlew assembleRelease
