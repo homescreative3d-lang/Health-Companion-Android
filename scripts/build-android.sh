@@ -11,7 +11,7 @@ if [[ ! -f "$FRONTEND_DIR/package-lock.json" || ! -f "$FRONTEND_DIR/capacitor.co
 fi
 
 cd "$FRONTEND_DIR"
-npm ci
+npm install
 
 # Keep the package ID used by the earlier internal Android APK so testers can update in place.
 python3 - <<'PY'
