@@ -217,6 +217,9 @@ private fun IndividualDashboard(
     var error by remember { mutableStateOf<String?>(null) }
     var exactAccess by remember { mutableStateOf(android.os.Build.VERSION.SDK_INT < 31) }
     val scope = rememberCoroutineScope()
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
     val today = remember { LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE) }
 
     suspend fun refresh() {
@@ -271,9 +274,15 @@ private fun IndividualDashboard(
                 Column(Modifier.padding(16.dp)) {
                     Text("Enable exact alarms", style = MaterialTheme.typography.titleMedium)
                     Text("Android needs special access to deliver scheduled reminders accurately.")
-                    Button(onClick = onRequestExactAlarm, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Open alarm settings")
-                    }
+                    Button(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 33 &&
+                                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                            ) notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            onRequestExactAlarm()
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) { Text("Enable reminder access") }
                 }
             }
         }
