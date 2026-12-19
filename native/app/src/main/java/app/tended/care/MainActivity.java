@@ -70,12 +70,12 @@ public class MainActivity extends BridgeActivity {
             new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
             ContextCompat.RECEIVER_EXPORTED
         );
-        checkForInternalUpdate();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        checkForInternalUpdate();
         String pendingUri = getPreferences(MODE_PRIVATE).getString(PREF_PENDING_URI, null);
         if (pendingUri != null) launchInstaller(Uri.parse(pendingUri));
     }
