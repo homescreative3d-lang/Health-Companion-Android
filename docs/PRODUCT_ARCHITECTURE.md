@@ -1,82 +1,51 @@
-# Product architecture and delivery plan
+# Android product integration
 
-## Product modes
+## Architecture decision
 
-### Individual
-- One personal account and one or more accessible patient profiles (subject to current API permissions).
-- Personal medicine plan, dose reminders, dose history, refill tracking and caregiver sharing.
-- Android-first experience; the existing responsive web application remains available.
+The Android product is a Capacitor application that packages the **same Tended frontend** used by the web product. This replaces the earlier reduced Jetpack Compose prototype as the delivery UI. The decision is intentional: the web application already contains the full feature set, polished visual system, SVG illustrations, animations, onboarding and responsive layouts. Reimplementing those screens independently in Compose created feature and visual drift.
 
-### Enterprise
-An organisation is a tenant. A tenant can have one or more sites/departments and paid staff seats.
+### Repository responsibilities
 
-Initial roles:
-- **Owner / organisation admin:** organisation profile, subscription, seat allocation, branches and policy.
-- **Manager:** staff, patient assignments, shifts, dashboards and operational reports.
-- **Doctor:** assigned patient overview, prescription and care-plan workflows.
-- **Nurse:** assigned patient medication rounds and administration records.
-- **Caretaker:** assigned patient care tasks and explicitly permitted medication workflows.
+- `Health-Tracker-App/frontend` is the UI and feature source of truth. The Android build checks it out read-only and packages its production bundle.
+- `Health-Companion-Android` owns Android packaging, build automation, Android-specific overrides, artifact delivery and device validation.
+- The ASP.NET backend remains the shared domain/API source of truth.
 
-Permissions must be enforced by the API on every request. A user can belong to more than one organisation, and active organisation context must be explicit.
+The Android workflow runs `npm ci`, `npm run build`, `npx cap sync android`, then Gradle tests and APK assembly. A workflow-dispatch input can pin a web branch, tag or commit for reproducibility. The package ID is aligned to `com.healthcompanion.android` to retain the earlier Android app identity.
 
-## Commercial packaging
+## Feature parity
 
-Initial packaging proposal (pricing is intentionally not fixed yet):
-- Starter: 4 staff seats.
-- Growth: 10 staff seats.
-- Enterprise: negotiated/custom seat count, multiple departments/sites and support options.
+The package carries the web app's current feature surfaces:
+- Auth and onboarding, Today, patient context, dose actions and calendar.
+- Medicine CRUD/wizard, prescription import and scan, pause/resume, reschedule, refill and stock planner.
+- Dose history, activity log, medical records/timeline and patient details.
+- Family/caregiver management, invitations, notifications and account settings.
+- Brand system, animated splash, illustrated artwork, empty states, motion and responsive tablet/mobile layouts.
 
-Seat counting should apply to active staff memberships, not patients. Patient count, storage, audit retention, integrations and support can become separate commercial dimensions after customer discovery. Billing provider and tax treatment for India need a separate decision.
+API feature flags and server-side authorisation continue to determine which features are available. Do not add mock enterprise functionality to make a screen appear complete.
 
-## Core domain model
+## Reminder delivery
 
-- Organisation
-- OrganisationSite / Department
-- User
-- OrganisationMembership (role, status, invitedAt, acceptedAt)
-- Subscription (plan, seatLimit, status, billingPeriod)
-- Patient
-- PatientAssignment (staff, patient, scope, effective dates)
-- MedicineOrder / MedicineSchedule
-- DoseOccurrence
-- MedicationAdministration (patient, dose, actor, status, administeredAt, notes)
-- AuditEvent
+The frontend uses Capacitor Local Notifications when running natively. Android receives local notification schedules through the OS, allowing reminders to be delivered when the WebView is backgrounded or the screen is locked. The project includes exact-alarm permission, notification permission, four bundled tones and a custom Tended status icon.
 
-Every enterprise-owned record carries an organisation/tenant identifier. The server must validate that patient, staff membership, assignment and dose all belong to the same tenant. Do not rely on a client-supplied tenant ID as proof of access.
+Important validation cases:
+1. Permission granted and denied (Android 13+ notification permission).
+2. Exact alarm access granted and revoked.
+3. App foreground, background, process killed and device locked.
+4. Device reboot and app update.
+5. Dose taken/skipped/rescheduled elsewhere; obsolete local reminders must be reconciled.
+6. Tone, vibration, DND and Samsung battery optimisation settings.
 
-## App surface
+No Android app can promise delivery if the user force-stops the app, disables notifications, revokes exact-alarm access, or the device/OEM suppresses background activity. Provide clear permission guidance and verify actual delivery on hardware.
 
-- Android: individual reminders and staff mobile workflows.
-- Tablet: adaptive Android layout for ward/clinic rounds and manager workflows.
-- Web: organisation setup, staff and seat management, patient assignment, reports and subscription administration.
-- Shared API and identity layer: tenant isolation, RBAC, audit trail, feature entitlements and billing.
+## Enterprise boundary
 
-## Reminder reliability
+The existing web product's Enterprise entry is included, but the backend must provide organisation tenants, memberships, seat entitlements, role-based access, patient assignments, administration records and immutable audit events before hospital use. The client must never enforce tenant isolation by itself. The initial 4-seat, 10-seat and custom-seat commercial plans remain product packaging proposals until billing and subscription APIs exist.
 
-- Persist reminder definitions locally before scheduling.
-- Use AlarmManager exact alarms only after checking exact-alarm access; explain and request special access where Android requires it.
-- Ask for notification permission at a contextual point on Android 13+.
-- Recreate pending alarms after reboot and app replacement from the persisted local schedule.
-- WorkManager is for deferrable sync only; it is not a replacement for exact alarms.
-- Reconcile server changes on sign-in, app resume and explicit refresh; cancel/update obsolete alarms.
-- Android OEM battery policies, user force-stop, revoked permissions, DND and notification settings can still affect delivery. Provide diagnostics and setup guidance.
-- Alarm notification is a reminder, not proof that a dose was taken. Dose status must be recorded explicitly.
+## Release gates
 
-## Delivery phases
-
-1. Native Android shell, build pipeline and mode selection.
-2. Individual auth and API integration using verified existing API contracts.
-3. Room schedule cache, exact alarm lifecycle, reboot restore, snooze/dismiss and action sync.
-4. Enterprise API: tenants, memberships, roles, invitations, seats and audit events.
-5. Enterprise patient assignment, medication administration, missed-dose workflow and reports.
-6. Web manager console, billing, support tooling and hospital pilot hardening.
-
-## Security and clinical readiness gates
-
-- Tenant isolation tests for every enterprise query and mutation.
-- RBAC matrix tests and audit coverage.
-- Encryption in transit and at rest; secure token storage; no secrets in source control.
-- Consent, data retention, deletion/export and incident response policy.
-- Clinical workflow review with qualified hospital staff.
-- Clear distinction between prescribed schedule, reminder, and administration record.
-- No autonomous clinical recommendations or dosage changes.
+- Build and unit tests pass in GitHub Actions.
+- Verify the APK is installable and inspect package identity.
+- Test the complete feature set on a physical Android phone and tablet.
+- Confirm all actions use the existing API and return correct server state.
+- Test alarm scheduling and notification actions across lifecycle states.
+- Complete security, accessibility, privacy and clinical workflow review before hospital pilots.
