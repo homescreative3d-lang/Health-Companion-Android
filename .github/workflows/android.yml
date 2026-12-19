@@ -1,11 +1,11 @@
-name: Android CI and Release
+name: Android Internal APK
 
 on:
   push:
     branches: [main, "feature/**"]
-    tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    name: Test and build Android app
+    name: Test and build internal APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -39,30 +39,10 @@ jobs:
       - name: Build debug APK
         run: gradle :app:assembleDebug
 
-      - name: Upload debug APK
+      - name: Upload internal APK
         uses: actions/upload-artifact@v4
         with:
-          name: health-companion-debug-${{ github.sha }}
+          name: health-companion-internal-${{ github.run_number }}-${{ github.sha }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 14
-
-  release:
-    name: Publish Android APK release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Download debug APK artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: health-companion-debug-${{ github.sha }}
-          path: dist
-
-      - name: Publish GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: dist/*.apk
+          retention-days: 30
