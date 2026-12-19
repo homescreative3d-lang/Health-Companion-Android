@@ -13,7 +13,7 @@ fi
 cd "$FRONTEND_DIR"
 npm install
 
-# Keep the package ID used by the earlier internal Android APK so testers can update in place.
+# Retain the previous application ID; debug-signature changes may still require reinstalling.
 python3 - <<'PY'
 from pathlib import Path
 
@@ -28,6 +28,10 @@ PY
 
 npm run build
 npx cap sync android
+
+# Apply Android-owned native overrides from this repository after Capacitor sync.
+cp "$GITHUB_WORKSPACE/native/app/src/main/java/app/tended/care/MainActivity.java" \
+  "$FRONTEND_DIR/android/app/src/main/java/app/tended/care/MainActivity.java"
 
 # Capacitor's checked-in scaffold uses its original app ID; align the Gradle package
 # with the app ID above without changing the namespace of the Java bridge activity.
