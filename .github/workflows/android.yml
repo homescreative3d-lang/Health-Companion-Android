@@ -61,14 +61,15 @@ jobs:
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
-          sha256sum "$APK" | tee tended-apk.sha256
+          cp "$APK" "app/build/outputs/apk/debug/Tended.apk"
+          sha256sum "app/build/outputs/apk/debug/Tended.apk" | tee tended-apk.sha256
 
       - name: Upload internal APK
         uses: actions/upload-artifact@v4
         with:
           name: tended-android-internal-${{ github.run_number }}-${{ github.sha }}
           path: |
-            web-source/frontend/android/app/build/outputs/apk/debug/*.apk
+            web-source/frontend/android/app/build/outputs/apk/debug/Tended.apk
             web-source/frontend/android/tended-apk.sha256
           if-no-files-found: error
           retention-days: 30
