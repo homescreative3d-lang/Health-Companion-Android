@@ -43,7 +43,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Build web experience and sync native Android shell
         run: bash scripts/build-android.sh "$GITHUB_WORKSPACE/web-source"
