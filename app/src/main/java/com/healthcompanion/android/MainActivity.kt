@@ -269,17 +269,41 @@ private fun IndividualDashboard(user: UserDto, sessions: SessionStore, onRequest
                     OutlinedButton(onClick = { scope.launch { refresh() } }) { Text("Try again") }
                 }
                 else -> when (selectedTab) {
-                    HomeTab.Today -> TodayScreen(patientName, doses) { dose ->
-                        scope.launch {
+                    HomeTab.Today -> TodayScreen(
+                        patientName = patientName,
+                        doses = doses,
+                        onTake = { dose -> scope.launch {
                             runCatching {
                                 repository.markTaken(dose.id)
                                 reminderPlan.cancel(reminderId(dose.id))
                                 doses = doses.map { if (it.id == dose.id) it.copy(status = "taken") else it }
+                                history = history.map { if (it.id == dose.id) it.copy(status = "taken") else it }
                             }.onFailure { error = "Couldn't update this dose. Please try again." }
-                        }
-                    }
+                        } },
+                        onSkip = { dose -> scope.launch {
+                            runCatching {
+                                repository.skip(dose.id)
+                                reminderPlan.cancel(reminderId(dose.id))
+                                doses = doses.map { if (it.id == dose.id) it.copy(status = "skipped") else it }
+                                history = history.map { if (it.id == dose.id) it.copy(status = "skipped") else it }
+                            }.onFailure { error = "Couldn't skip this dose. Please try again." }
+                        } },
+                        onUndo = { dose -> scope.launch {
+                            runCatching {
+                                repository.undo(dose.id)
+                                doses = doses.map { if (it.id == dose.id) it.copy(status = "pending") else it }
+                                history = history.map { if (it.id == dose.id) it.copy(status = "pending") else it }
+                            }.onFailure { error = "Couldn't undo this dose. Please try again." }
+                        } }
+                    )
                     HomeTab.Medicines -> MedicinesScreen(patientName, medicines)
-                    HomeTab.History -> HistoryScreen(history)
+                    HomeTab.History -> HistoryScreen(history) { dose -> scope.launch {
+                        runCatching {
+                            repository.undo(dose.id)
+                            doses = doses.map { if (it.id == dose.id) it.copy(status = "pending") else it }
+                            history = history.map { if (it.id == dose.id) it.copy(status = "pending") else it }
+                        }.onFailure { error = "Couldn't undo this dose. Please try again." }
+                    } }
                     HomeTab.Profile -> ProfileScreen(user, patientName, { scope.launch { refresh() } }, onSignOut)
                 }
             }
@@ -288,7 +312,13 @@ private fun IndividualDashboard(user: UserDto, sessions: SessionStore, onRequest
 }
 
 @Composable
-private fun TodayScreen(patientName: String, doses: List<DoseDto>, onTake: (DoseDto) -> Unit) {
+private fun TodayScreen(
+    patientName: String,
+    doses: List<DoseDto>,
+    onTake: (DoseDto) -> Unit,
+    onSkip: (DoseDto) -> Unit,
+    onUndo: (DoseDto) -> Unit
+) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Column(Modifier.padding(top = 10.dp, bottom = 3.dp)) {
@@ -313,28 +343,37 @@ private fun TodayScreen(patientName: String, doses: List<DoseDto>, onTake: (Dose
         }
         item { Text("Scheduled doses", color = TendedInk, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp)) }
         if (doses.isEmpty()) item { EmptyState("Nothing scheduled today", "Your upcoming medicine doses will appear here.") }
-        else items(doses, key = { it.id }) { dose -> DoseCard(dose) { onTake(dose) } }
+        else items(doses, key = { it.id }) { dose -> DoseCard(dose, { onTake(dose) }, { onSkip(dose) }, { onUndo(dose) }) }
         item { Spacer(Modifier.height(10.dp)) }
     }
 }
 
 @Composable
-private fun DoseCard(dose: DoseDto, onTake: () -> Unit) {
+private fun DoseCard(dose: DoseDto, onTake: () -> Unit, onSkip: () -> Unit, onUndo: () -> Unit) {
     val taken = dose.status.equals("taken", true)
     val skipped = dose.status.equals("skipped", true)
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Row(Modifier.fillMaxWidth().padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(if (taken) TendedMint else Color(0xFFFFF0E9)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Medication, null, tint = if (taken) TendedTeal else TendedCoral)
+        Column(Modifier.fillMaxWidth().padding(15.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(if (taken) TendedMint else Color(0xFFFFF0E9)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Medication, null, tint = if (taken) TendedTeal else TendedCoral)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(dose.medName, color = TendedInk, fontWeight = FontWeight.SemiBold)
+                    Text(listOf(dose.strength, dose.time).filter { it.isNotBlank() }.joinToString(" · "), color = TendedMuted, fontSize = 12.sp)
+                    Text(dose.status.replaceFirstChar { it.uppercase() }, color = if (taken) TendedTeal else TendedMuted, fontSize = 12.sp)
+                }
             }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(dose.medName, color = TendedInk, fontWeight = FontWeight.SemiBold)
-                Text(listOf(dose.strength, dose.time).filter { it.isNotBlank() }.joinToString(" · "), color = TendedMuted, fontSize = 12.sp)
-                Text(dose.status.replaceFirstChar { it.uppercase() }, color = if (taken) TendedTeal else TendedMuted, fontSize = 12.sp)
+            if (!taken && !skipped) {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onSkip) { Text("Skip", color = TendedMuted) }
+                    Spacer(Modifier.width(6.dp))
+                    Button(onClick = onTake) { Text("Mark taken") }
+                }
+            } else {
+                TextButton(onClick = onUndo, modifier = Modifier.align(Alignment.End)) { Text("Undo") }
             }
-            if (!taken && !skipped) Button(onClick = onTake) { Text("Taken") }
-            else Text(if (taken) "✓" else "—", color = TendedTeal, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -363,7 +402,7 @@ private fun MedicinesScreen(patientName: String, medicines: List<MedicineDto>) {
 }
 
 @Composable
-private fun HistoryScreen(history: List<DoseDto>) {
+private fun HistoryScreen(history: List<DoseDto>, onUndo: (DoseDto) -> Unit) {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Column(Modifier.padding(top = 14.dp, bottom = 5.dp)) {
@@ -379,7 +418,12 @@ private fun HistoryScreen(history: List<DoseDto>) {
                         Text(dose.medName, color = TendedInk, fontWeight = FontWeight.SemiBold)
                         Text((dose.date ?: "Today") + " · " + dose.time, color = TendedMuted, fontSize = 12.sp)
                     }
-                    Text(dose.status.replaceFirstChar { it.uppercase() }, color = if (dose.status.equals("taken", true)) TendedTeal else TendedMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(dose.status.replaceFirstChar { it.uppercase() }, color = if (dose.status.equals("taken", true)) TendedTeal else TendedMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        if (dose.status.equals("taken", true) || dose.status.equals("skipped", true)) {
+                            TextButton(onClick = { onUndo(dose) }) { Text("Undo") }
+                        }
+                    }
                 }
             }
         }
