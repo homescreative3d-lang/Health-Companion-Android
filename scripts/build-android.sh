@@ -5,7 +5,7 @@ WEB_REPO_DIR="${1:?Pass the checkout directory of homescreative3d-lang/Health-Tr
 FRONTEND_DIR="$WEB_REPO_DIR/frontend"
 APP_ID="com.healthcompanion.android"
 
-if [[ ! -f "$FRONTEND_DIR/package-lock.json" || ! -f "$FRONTEND_DIR/capacitor.config.ts" ]]; then
+if [[ ! -f "$FRONTEND_DIR/package.json" || ! -f "$FRONTEND_DIR/capacitor.config.ts" ]]; then
   echo "The selected web ref does not contain the expected Tended frontend/Capacitor project." >&2
   exit 1
 fi
