@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ANDROID_REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WEB_REPO_DIR="${1:?Pass the checkout directory of homescreative3d-lang/Health-Tracker-App}"
 FRONTEND_DIR="$WEB_REPO_DIR/frontend"
 APP_ID="com.healthcompanion.android"
@@ -30,7 +32,7 @@ npm run build
 npx cap sync android
 
 # Apply Android-owned native overrides from this repository after Capacitor sync.
-cp "$GITHUB_WORKSPACE/native/app/src/main/java/app/tended/care/MainActivity.java" \
+cp "$ANDROID_REPO_DIR/native/app/src/main/java/app/tended/care/MainActivity.java" \
   "$FRONTEND_DIR/android/app/src/main/java/app/tended/care/MainActivity.java"
 
 # Capacitor's checked-in scaffold uses its original app ID; align the Gradle package
