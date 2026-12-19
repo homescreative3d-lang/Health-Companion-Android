@@ -1,7 +1,7 @@
 package com.healthcompanion.android
 
 import android.Manifest
-import android.content.Intent
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,13 +10,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,14 +33,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
 import com.healthcompanion.android.network.ApiClient
 import com.healthcompanion.android.network.AuthRepository
+import com.healthcompanion.android.network.CareRepository
+import com.healthcompanion.android.network.DoseDto
 import com.healthcompanion.android.network.SessionStore
 import com.healthcompanion.android.network.UserDto
 import com.healthcompanion.android.reminders.AlarmAccess
 import com.healthcompanion.android.reminders.ReminderNotifications
+import com.healthcompanion.android.reminders.ReminderPlan
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,21 +70,23 @@ class MainActivity : ComponentActivity() {
 private fun HealthCompanionApp(onRequestExactAlarm: () -> Unit) {
     val context = LocalContext.current
     val sessions = remember { SessionStore(context) }
-    val auth = remember { AuthRepository(ApiClient.auth(context, sessions), sessions) }
+    val auth = remember { AuthRepository(ApiClient.auth(sessions), sessions) }
     var mode by remember { mutableStateOf("choose") }
     var user by remember { mutableStateOf<UserDto?>(null) }
 
     when {
-        user != null -> SignedInScreen(user!!, onRequestExactAlarm) {
-            auth.signOut()
-            user = null
-            mode = "choose"
-        }
+        user != null -> IndividualDashboard(
+            user = user!!,
+            sessions = sessions,
+            onRequestExactAlarm = onRequestExactAlarm,
+            onSignOut = {
+                auth.signOut()
+                user = null
+                mode = "choose"
+            }
+        )
         mode == "individual" -> LoginScreen(
             onBack = { mode = "choose" },
-            onLogin = { email, password, complete ->
-                // The composable supplies a suspend callback through its coroutine scope.
-            },
             auth = auth,
             onSignedIn = { user = it }
         )
@@ -114,7 +127,6 @@ private fun ModeSelection(onIndividual: () -> Unit, onEnterprise: () -> Unit) {
 @Composable
 private fun LoginScreen(
     onBack: () -> Unit,
-    onLogin: (String, String, (Result<UserDto>) -> Unit) -> Unit,
     auth: AuthRepository,
     onSignedIn: (UserDto) -> Unit
 ) {
@@ -155,7 +167,7 @@ private fun LoginScreen(
                         try {
                             onSignedIn(auth.login(email, password))
                         } catch (e: Exception) {
-                            error = e.message?.take(180) ?: "Sign-in failed. Please try again."
+                            error = "Sign-in failed. Check your connection and credentials."
                         } finally {
                             busy = false
                         }
@@ -190,11 +202,135 @@ private fun EnterpriseIntro(onBack: () -> Unit) {
 }
 
 @Composable
+private fun IndividualDashboard(
+    user: UserDto,
+    sessions: SessionStore,
+    onRequestExactAlarm: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val repository = remember(sessions) { CareRepository(ApiClient.care(sessions)) }
+    val reminderPlan = remember(context) { ReminderPlan(context) }
+    var patientName by remember { mutableStateOf("Loading patient…") }
+    var doses by remember { mutableStateOf<List<DoseDto>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var exactAccess by remember { mutableStateOf(android.os.Build.VERSION.SDK_INT < 31) }
+    val scope = rememberCoroutineScope()
+    val today = remember { LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE) }
+
+    suspend fun refresh() {
+        loading = true
+        error = null
+        try {
+            val patients = repository.patients()
+            val patient = patients.firstOrNull()
+            if (patient == null) {
+                patientName = "No patient profile yet"
+                doses = emptyList()
+            } else {
+                patientName = patient.name
+                val dayDoses = repository.doses(today, patient.id)
+                doses = dayDoses
+                dayDoses.filter { it.status.equals("pending", true) }.forEach { dose ->
+                    val at = runCatching {
+                        LocalDate.parse(dose.date ?: today)
+                            .atTime(LocalTime.parse(dose.time))
+                            .atZone(ZoneId.systemDefault())
+                            .toInstant().toEpochMilli()
+                    }.getOrNull()
+                    if (at != null && at > System.currentTimeMillis()) {
+                        reminderPlan.schedule(dose.id.hashCode().let { if (it == 0) 1 else it }, at, dose.medName, dose.strength)
+                    }
+                }
+            }
+            exactAccess = com.healthcompanion.android.reminders.ReminderScheduler(context).canScheduleExactAlarms()
+        } catch (e: Exception) {
+            error = "Couldn't load your care plan. Check your connection and try again."
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(user.id) { refresh() }
+
+    Column(Modifier.fillMaxSize().padding(20.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("Hello, ${user.displayName}", style = MaterialTheme.typography.titleLarge)
+                Text(patientName, style = MaterialTheme.typography.bodyMedium)
+            }
+            TextButton(onClick = onSignOut) { Text("Sign out") }
+        }
+        if (!exactAccess) {
+            Card(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("Enable exact alarms", style = MaterialTheme.typography.titleMedium)
+                    Text("Android needs special access to deliver scheduled reminders accurately.")
+                    Button(onClick = onRequestExactAlarm, modifier = Modifier.padding(top = 8.dp)) {
+                        Text("Open alarm settings")
+                    }
+                }
+            }
+        }
+        Text("Today's medicines", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 24.dp))
+        if (loading) {
+            CircularProgressIndicator(Modifier.padding(24.dp))
+        } else if (error != null) {
+            Text(error!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 12.dp))
+            OutlinedButton(onClick = { scope.launch { refresh() } }) { Text("Retry") }
+        } else if (doses.isEmpty()) {
+            Text("No doses scheduled for today.", modifier = Modifier.padding(top = 12.dp))
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(doses, key = { it.id }) { dose ->
+                    DoseCard(
+                        dose = dose,
+                        onTake = {
+                            scope.launch {
+                                runCatching {
+                                    repository.markTaken(dose.id)
+                                    reminderPlan.cancel(dose.id.hashCode().let { if (it == 0) 1 else it })
+                                    doses = doses.map { if (it.id == dose.id) it.copy(status = "taken") else it }
+                                }.onFailure { error = "Couldn't update this dose. Please try again." }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        TextButton(onClick = { scope.launch { refresh() } }) { Text("Refresh schedule") }
+    }
+}
+
+@Composable
+private fun DoseCard(dose: DoseDto, onTake: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(dose.medName, style = MaterialTheme.typography.titleMedium)
+                Text(listOf(dose.strength, dose.time).filter { it.isNotBlank() }.joinToString(" • "))
+                Text(dose.status.replaceFirstChar { it.uppercase() }, color = MaterialTheme.colorScheme.secondary)
+            }
+            if (dose.status.equals("pending", true)) {
+                Button(onClick = onTake) { Text("Taken") }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SignedInScreen(user: UserDto, onRequestExactAlarm: () -> Unit, onSignOut: () -> Unit) {
     val context = LocalContext.current
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -202,14 +338,11 @@ private fun SignedInScreen(user: UserDto, onRequestExactAlarm: () -> Unit, onSig
     ) {
         Text("Hello, ${user.displayName}", style = MaterialTheme.typography.headlineMedium)
         Text("You're signed in to Health Companion.")
-        Text("Medicine and dose screens are the next integration slice.", modifier = Modifier.padding(top = 12.dp))
         Button(
             onClick = {
                 if (Build.VERSION.SDK_INT >= 33 &&
                     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-                ) {
-                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
+                ) permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 onRequestExactAlarm()
             },
             modifier = Modifier.fillMaxWidth().padding(top = 24.dp)
