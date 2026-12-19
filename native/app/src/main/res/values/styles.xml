@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tended Android themes (overlay; replaces the Capacitor scaffold's styles.xml at build time). -->
+<resources>
+    <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">@color/tended_primary</item>
+        <item name="colorPrimaryDark">@color/tended_primary_strong</item>
+        <item name="colorAccent">@color/tended_primary</item>
+        <item name="android:windowBackground">@color/tended_app_background</item>
+    </style>
+
+    <!-- Theme of the web host after the splash: light, no action bar, app background (no white flash). -->
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="colorPrimary">@color/tended_primary</item>
+        <item name="colorAccent">@color/tended_primary</item>
+        <item name="android:background">@null</item>
+        <item name="android:windowBackground">@color/tended_app_background</item>
+    </style>
+
+    <!-- Launch theme: Android 12+ splash API (backported by core-splashscreen) with the Tended mark. -->
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/tended_app_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/tended_splash_icon</item>
+        <item name="windowSplashScreenAnimationDuration">300</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
+    </style>
+
+    <!-- Native Tended screens (alarm, app updates & alarms). -->
+    <style name="TendedNativeScreen" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/tended_primary</item>
+        <item name="android:colorAccent">@color/tended_primary</item>
+        <item name="android:windowBackground">@color/tended_app_background</item>
+        <item name="android:statusBarColor">@color/tended_app_background</item>
+        <item name="android:navigationBarColor">@color/tended_app_background</item>
+    </style>
+</resources>

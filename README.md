@@ -25,28 +25,63 @@ The packaged UI includes the current web experience, including:
 
 Feature availability continues to follow the backend feature flags, access rules and user permissions. A screen is not considered production-ready merely because it is visible; API-backed actions must be validated against the live service.
 
-## Android-native reminder behaviour
+## Android-native alarms (no missed reminders)
 
-The web app already integrates Capacitor Local Notifications. On Android it schedules OS-level local notifications for upcoming medicine reminder slots, rather than relying only on a JavaScript timer while the app is open. The Android package includes:
-- Exact-alarm and notification permission declarations.
-- Local Notifications plugin synchronisation.
-- Four bundled alarm tones (chime, beep, bells and pulse).
-- Tended notification icon and colour.
-- Alarm scheduling with idle allowance and user-selected vibration/tone preferences.
-- Native notification actions registered by the Tended reminder layer.
+The web app's `nativeAlarms.ts` and `tokenStore.ts` are replaced at build time by Android-owned
+versions in `web-overlay/` (same exported API, so no screen changes). They hand the alarm
+schedule and session to the native layer in `native/`, which:
 
-Delivery still depends on Android permission state, notification-channel settings, Do Not Disturb, battery policies and OEM behaviour. Validate alarm delivery on physical devices (including Samsung) while foregrounded, backgrounded, locked and after reboot. An alarm is a reminder, not a medication administration record.
+- **Stores every alarm on the device** (device-protected storage), so alarms survive the app being
+  closed or swiped away, app updates, and reboots — including a reboot overnight before the phone
+  is unlocked (`LOCKED_BOOT_COMPLETED`).
+- **Rings with `AlarmManager.setAlarmClock`**, Android's most reliable alarm type (exact, fires in
+  Doze, shows the next alarm on the lock screen). Clock and time-zone changes reschedule alarms.
+- **Shows a full-screen alarm over the lock screen** with an insistent sound on the alarm stream,
+  plus **Taken / Snooze 5 min / Dismiss**. "Taken" records the dose through the API directly.
+- **Refreshes today's and tomorrow's doses in the background every hour** (and after each alarm),
+  so alarms keep coming even if the app is not opened for days.
+- **Reports missed reminders** that passed while the phone was off.
+- **Checks phone settings that silence alarms** (notifications, alarm channel, exact alarms,
+  full-screen alarms, battery optimisation) and links straight to each fix. Signed-in users are
+  reminded at most every 3 days while something needs fixing.
 
-## Build
+Open **Profile → App updates & alarms** (or long-press the Tended icon) to review these
+settings and ring a test alarm. Delivery still depends on the user not force-stopping the app
+and the OEM's battery policies; verify on physical devices (including Samsung) while
+foregrounded, backgrounded, locked and after reboot. An alarm is a reminder, not a medication
+administration record.
 
-The GitHub Actions workflow builds the web frontend and packages it into the Android app. To run locally:
+## In-app updates
 
-1. Check out this repository and `homescreative3d-lang/Health-Tracker-App`.
-2. Install Node 22, JDK 17 and Android SDK build tools.
-3. Run `bash scripts/build-android.sh /path/to/Health-Tracker-App`.
-4. Run `./gradlew testDebugUnitTest assembleDebug` from `Health-Tracker-App/frontend/android`.
+Every change merged to `main` (in this repository or the web frontend) builds a signed APK and
+publishes a GitHub release `v1.0.<run>` with `Tended-<version>.apk` and `update.json`. The app:
 
-The workflow uploads an internal debug APK and SHA-256 checksum as a GitHub Actions artifact. It does not publish to Google Play.
+- checks `releases/latest/download/update.json` **every 6 hours** in the background and installs
+  new versions automatically (can be switched off), and
+- has a **Check for updates** button in **Profile → App updates & alarms**.
+
+Downloads are verified against the SHA-256 in `update.json` and installed with Android's
+PackageInstaller. Android asks the user to allow "Install unknown apps" for Tended and to confirm
+the first update; from Android 12 later updates install without a prompt.
+
+Web frontend changes are picked up by a 3-hourly scheduled run (skipped when nothing changed). To
+release immediately after a web merge, have the web repository send a `repository_dispatch` of
+type `web-main-updated` to this repository.
+
+### One-time setup: release signing key (required for updates)
+
+Android only installs an update signed with the same key as the installed app. Run
+`bash scripts/create-signing-key.sh` once on your computer and add the four secrets it prints
+(`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEY_PASSWORD`). Without them CI still builds a debug APK but publishes no update. Phones
+with an earlier debug build need to uninstall it and install the first signed release once.
+
+## App name, icon and splash
+
+The installer, launcher and settings show **Tended**. The launcher icon (legacy, round and
+adaptive), and the splash screen are rendered at build time from the web app's own
+`frontend/public/tended-icon.svg` by `scripts/generate_brand_assets.py`, and Capacitor's
+placeholder artwork is removed (its `drawable-v24` foreground used to override the Tended icon).
 
 ## Enterprise status
 

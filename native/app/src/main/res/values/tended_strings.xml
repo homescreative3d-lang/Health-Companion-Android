@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tended_shortcut_settings_short">Updates &amp; alarms</string>
+    <string name="tended_shortcut_settings_long">App updates &amp; alarms</string>
+</resources>
