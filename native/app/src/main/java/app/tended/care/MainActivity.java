@@ -73,7 +73,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
-    protected void onResume() {
+    public void onResume() {
         super.onResume();
         checkForInternalUpdate();
         String pendingUri = getPreferences(MODE_PRIVATE).getString(PREF_PENDING_URI, null);
@@ -81,7 +81,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
-    protected void onDestroy() {
+    public void onDestroy() {
         try {
             unregisterReceiver(downloadReceiver);
         } catch (IllegalArgumentException ignored) {
