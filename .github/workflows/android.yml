@@ -13,7 +13,7 @@ on:
         default: main
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: tended-android-${{ github.ref }}
@@ -52,24 +52,80 @@ jobs:
         working-directory: web-source/frontend/android
         run: ./gradlew testDebugUnitTest
 
-      - name: Build Android debug APK
+      - name: Build signed internal APK when signing secrets are configured
+        id: package
         working-directory: web-source/frontend/android
-        run: ./gradlew assembleDebug
-
-      - name: Verify APK and calculate checksum
-        working-directory: web-source/frontend/android
+        env:
+          TENDED_ANDROID_KEYSTORE_BASE64: ${{ secrets.TENDED_ANDROID_KEYSTORE_BASE64 }}
+          TENDED_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.TENDED_ANDROID_KEYSTORE_PASSWORD }}
+          TENDED_ANDROID_KEY_ALIAS: ${{ secrets.TENDED_ANDROID_KEY_ALIAS }}
+          TENDED_ANDROID_KEY_PASSWORD: ${{ secrets.TENDED_ANDROID_KEY_PASSWORD }}
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
-          cp "$APK" "app/build/outputs/apk/debug/Tended.apk"
-          sha256sum "app/build/outputs/apk/debug/Tended.apk" | tee tended-apk.sha256
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          path = Path("app/build.gradle")
+          source = path.read_text()
+          code = int(os.environ["GITHUB_RUN_NUMBER"])
+          source = re.sub(r'versionCode\s+\d+', f'versionCode {code}', source, count=1)
+          source = re.sub(r'versionName\s+"[^"]+"', f'versionName "1.0.{code}"', source, count=1)
+          path.write_text(source)
+          PY
 
-      - name: Upload internal APK
+          mkdir -p app/build/outputs/apk/internal
+          if [ -n "$TENDED_ANDROID_KEYSTORE_BASE64" ] && [ -n "$TENDED_ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$TENDED_ANDROID_KEY_ALIAS" ] && [ -n "$TENDED_ANDROID_KEY_PASSWORD" ]; then
+            echo "$TENDED_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/tended-upload.jks"
+            export TENDED_KEYSTORE_PATH="$RUNNER_TEMP/tended-upload.jks"
+            python3 - <<'PY'
+          import os
+          from pathlib import Path
+          path = Path("app/build.gradle")
+          source = path.read_text()
+          signing = '''
+              signingConfigs {
+                  internalRelease {
+                      storeFile file(System.getenv("TENDED_KEYSTORE_PATH"))
+                      storePassword System.getenv("TENDED_ANDROID_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("TENDED_ANDROID_KEY_ALIAS")
+                      keyPassword System.getenv("TENDED_ANDROID_KEY_PASSWORD")
+                  }
+              }
+          '''
+          source = source.replace("    buildTypes {", signing + "\n    buildTypes {", 1)
+          source = source.replace("        release {", "        release {\n            signingConfig signingConfigs.internalRelease", 1)
+          path.write_text(source)
+          PY
+            ./gradlew assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/internal/Tended-internal.apk
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Stable APK signing secrets are not configured. Building a debug APK only; it cannot be used for seamless in-place updates."
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/internal/Tended-internal.apk
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+          cd app/build/outputs/apk/internal
+          sha256sum Tended-internal.apk | tee Tended-internal.apk.sha256
+
+      - name: Upload internal APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tended-android-internal-${{ github.run_number }}-${{ github.sha }}
+          name: Tended-internal-${{ github.run_number }}
           path: |
-            web-source/frontend/android/app/build/outputs/apk/debug/Tended.apk
-            web-source/frontend/android/tended-apk.sha256
+            web-source/frontend/android/app/build/outputs/apk/internal/Tended-internal.apk
+            web-source/frontend/android/app/build/outputs/apk/internal/Tended-internal.apk.sha256
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish signed internal update release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.package.outputs.signed == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: internal-v${{ github.run_number }}
+          name: Tended internal build ${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          files: |
+            web-source/frontend/android/app/build/outputs/apk/internal/Tended-internal.apk
+            web-source/frontend/android/app/build/outputs/apk/internal/Tended-internal.apk.sha256
+          generate_release_notes: true
