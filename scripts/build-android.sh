@@ -55,6 +55,12 @@ PY
 # These resources are written only into the temporary packaging checkout.
 RES="$FRONTEND_DIR/android/app/src/main/res"
 mkdir -p "$RES/drawable" "$RES/mipmap" "$RES/mipmap-anydpi-v26" "$RES/values"
+# Remove scaffold launcher bitmaps: Android prefers density-specific PNG/WebP resources
+# over the vector fallback and would otherwise keep showing the Capacitor placeholder.
+find "$RES" -maxdepth 2 -type f \
+  \( -path "$RES/mipmap-*/ic_launcher.png" -o -path "$RES/mipmap-*/ic_launcher.webp" \
+     -o -path "$RES/mipmap-*/ic_launcher_round.png" -o -path "$RES/mipmap-*/ic_launcher_round.webp" \) \
+  -delete
 cat > "$RES/drawable/ic_launcher_foreground.xml" <<'XML'
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
