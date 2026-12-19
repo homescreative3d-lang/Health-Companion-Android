@@ -1,56 +1,65 @@
-# Health Companion Android
+# Tended Android
 
-Native Android client for Health Companion, supporting two product modes:
+Android distribution and native integration repository for **Tended**. The complete product UI and feature implementation live in the existing Tended web frontend; this repository packages that experience as an Android application through Capacitor and owns the Android build pipeline/configuration.
 
-- **Individual** — personal medicine schedules, reminders and dose history.
-- **Enterprise** — organisation-scoped patient care, staff roles, assignments and medication administration workflows.
+This is deliberate: Android must not ship a reduced, separately reimplemented version of the working web product. The Android APK includes the same responsive Tended interface, brand mark, animated splash, illustrations, onboarding, account and care workflows, and feature screens that are built from the web frontend.
 
-This repository is intentionally separate from the existing React/.NET application. The current API is reused for supported individual endpoints; enterprise endpoints will be added to the backend as a separately versioned capability.
+## Source-of-truth boundaries
 
-## Product principles
+- **Web product (read-only build input):** `homescreative3d-lang/Health-Tracker-App/frontend`. It supplies the current Tended UI, API workflows, illustrations, styling, and Capacitor Local Notifications integration.
+- **Android product delivery (this repository):** owns the Android packaging workflow, Android-specific configuration/overrides, internal APK artifacts, and Android validation. Do not implement Android-only UI or native changes in the web repository.
+- **Backend:** existing ASP.NET API remains the source of truth for accounts, patients, medicines, doses, history, records, family access and notifications.
 
-1. Reliable local medicine reminders must not depend on a WebView or a foreground JavaScript polling loop.
-2. A reminder is not a clinical administration record. Enterprise administration requires an authenticated staff member, patient assignment, explicit action and an audit event.
-3. All enterprise data is tenant-scoped and protected by server-side authorisation. Client-side role checks are only for presentation.
-4. Offline reminders use locally persisted schedules. Cloud sync is best-effort and never the only mechanism for an already-confirmed local reminder.
-5. Android exact-alarm and notification permissions are requested transparently; delivery is subject to Android and device-vendor restrictions.
+The Android workflow checks out the web repository at a selected ref, runs its TypeScript/Vite production build, synchronises Capacitor Android plugins/assets, and builds the APK. The default web ref is `main`; manual workflow runs can pin a branch, tag or commit.
 
-## Planned stack
+## Feature parity included from the web product
 
-- Kotlin, Jetpack Compose, Material 3
-- Room for local schedule cache and pending reminder state
-- AlarmManager + BroadcastReceiver for time-critical reminders
-- Boot receiver to restore scheduled alarms after reboot
-- WorkManager for deferrable sync (not exact reminder delivery)
-- Retrofit/OkHttp for the existing ASP.NET API
+The packaged UI includes the current web experience, including:
+- Tended brand, logo mark, animated splash, responsive layouts and illustrated empty states / medicine artwork.
+- Sign-in, sign-up, password recovery/reset and onboarding.
+- Today dashboard, patient context/switching, dose actions, dose rescheduling and calendar.
+- Medicine management, medicine wizard, prescription import/scanning, pause/resume, refill trail and stock planning.
+- Dose history, activity/change history, medical timeline and patient details.
+- Family management, caregiver sharing, invitations and notification inbox.
+- Reminder/alarm settings, notification settings, guide and account/profile management.
 
-## Existing API integration
+Feature availability continues to follow the backend feature flags, access rules and user permissions. A screen is not considered production-ready merely because it is visible; API-backed actions must be validated against the live service.
 
-The current API exposes (among others):
+## Android-native reminder behaviour
 
-- `POST /api/auth/login`, `POST /api/auth/register`, `GET /api/auth/me`
-- `GET /api/patient/all`
-- `GET /api/medicines?patientId={id}`
-- `GET /api/doses?date=YYYY-MM-DD&patientId={id}`
-- `POST /api/doses/{id}/taken`, `POST /api/doses/{id}/skip`, `POST /api/doses/{id}/undo`
+The web app already integrates Capacitor Local Notifications. On Android it schedules OS-level local notifications for upcoming medicine reminder slots, rather than relying only on a JavaScript timer while the app is open. The Android package includes:
+- Exact-alarm and notification permission declarations.
+- Local Notifications plugin synchronisation.
+- Four bundled alarm tones (chime, beep, bells and pulse).
+- Tended notification icon and colour.
+- Alarm scheduling with idle allowance and user-selected vibration/tone preferences.
+- Native notification actions registered by the Tended reminder layer.
 
-The API's existing dose action window and patient access rules remain authoritative. Enterprise endpoints, organisation membership and seat enforcement must be implemented server-side before enabling hospital production use.
+Delivery still depends on Android permission state, notification-channel settings, Do Not Disturb, battery policies and OEM behaviour. Validate alarm delivery on physical devices (including Samsung) while foregrounded, backgrounded, locked and after reboot. An alarm is a reminder, not a medication administration record.
 
-## Current native app surface\n\nThe current Android branch includes the Tended brand mark and colour theme, Individual / Enterprise entry selection, Individual sign-in, a Today dashboard with dose progress and Taken / Skip / Undo actions, medicine list, seven-day dose history, profile and sign-out. Enterprise is currently an information/entry surface only; staff authentication, organisation management, patient assignment and administration audit workflows are not yet enabled.\n\n## Initial development
+## Build
 
-Open this project in the latest stable Android Studio with JDK 17. The Gradle wrapper will be added with the first local Android Studio setup. Set the API base URL using a local Gradle property or build configuration; do not commit production credentials.
+The GitHub Actions workflow builds the web frontend and packages it into the Android app. To run locally:
 
-## Roadmap
+1. Check out this repository and `homescreative3d-lang/Health-Tracker-App`.
+2. Install Node 22, JDK 17 and Android SDK build tools.
+3. Run `bash scripts/build-android.sh /path/to/Health-Tracker-App`.
+4. Run `./gradlew testDebugUnitTest assembleDebug` from `Health-Tracker-App/frontend/android`.
 
-- [x] Separate native Android repository and product architecture baseline
-- [x] Native app shell and Individual / Enterprise mode selection
-- [x] Authentication and existing individual API integration
-- [x] Room-backed medicine schedule cache
-- [x] Exact alarm permission flow, notification channel and reminder receiver
-- [x] Reboot restoration baseline (dose actions from the app; notification action buttons remain to be completed)
-- [ ] Enterprise organisation, role and seat APIs
-- [ ] Staff and patient workflows
-- [ ] Web manager console and subscription billing
-- [ ] Security, accessibility, clinical workflow and pilot validation
+The workflow uploads an internal debug APK and SHA-256 checksum as a GitHub Actions artifact. It does not publish to Google Play.
 
-See [docs/PRODUCT_ARCHITECTURE.md](docs/PRODUCT_ARCHITECTURE.md) for the product and rollout plan.
+## Enterprise status
+
+The Android package carries the web product's current Enterprise entry and any enterprise screens that are already backed by the API. It does **not** invent missing organisation/tenant, staff seat, role, patient assignment, billing or clinical administration APIs. Hospital production use remains gated on server-side tenant isolation, role enforcement, assignment validation, audit coverage and clinical workflow review.
+
+## Delivery checklist
+
+- [x] Dedicated Android repository and isolated Android delivery pipeline.
+- [x] Package the full web UI instead of shipping a reduced Compose prototype.
+- [x] Preserve existing Android package ID for app identity continuity.
+- [x] Include native Capacitor local-notification integration and alarm assets.
+- [ ] CI build and TypeScript + Android unit-test validation on this branch.
+- [ ] Physical-device verification on Samsung S25 Ultra: install/update, login, camera/file flows, notification permissions, exact alarm delivery, locked-screen behaviour and reboot.
+- [ ] Verify every API-backed feature against the deployed backend.
+- [ ] Enterprise server capabilities and hospital pilot readiness.
+
