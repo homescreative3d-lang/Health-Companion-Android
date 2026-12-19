@@ -63,3 +63,18 @@ The Android package carries the web product's current Enterprise entry and any e
 - [ ] Verify every API-backed feature against the deployed backend.
 - [ ] Enterprise server capabilities and hospital pilot readiness.
 
+
+## Internal APK updates
+
+Internal APK builds can check GitHub prereleases for a newer Tended APK when the app is opened (at most once every 12 hours). If one is available, Tended offers to download it, then opens Android's package installer. Android requires the user to approve installation; this is not a silent install. The app data and login state are retained when Android accepts an in-place update signed with the same signing key.
+
+For secure, repeatable in-place updates, configure these **GitHub Actions repository secrets** before publishing the first installable internal release:
+
+- `TENDED_ANDROID_KEYSTORE_BASE64`: base64-encoded Android signing keystore.
+- `TENDED_ANDROID_KEYSTORE_PASSWORD`: keystore password.
+- `TENDED_ANDROID_KEY_ALIAS`: signing key alias.
+- `TENDED_ANDROID_KEY_PASSWORD`: key password.
+
+Keep the keystore and passwords backed up securely. Never commit them to the repository. Every installable internal release must use this same key. The workflow publishes signed `Tended-internal.apk` files as GitHub prereleases named `internal-v<run number>`; the installed app checks these prereleases for updates. If signing secrets are absent, CI still creates a debug APK artifact for testing, but it does not publish an update release because debug signing keys are not stable between GitHub runners.
+
+**Migration note:** an app previously installed from an ephemeral GitHub Actions debug APK cannot be updated in place by the new stable-signed APK. Install the first stable-signed internal build once (Android may require uninstalling the old debug build first); subsequent releases can update in place and preserve app data. Back up any local-only data before that one-time migration.
