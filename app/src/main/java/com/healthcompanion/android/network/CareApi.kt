@@ -56,6 +56,9 @@ interface CareApi {
     @POST("doses/{id}/taken")
     suspend fun markTaken(@Path("id") doseId: String): DoseDto
 
+    @POST("doses/{id}/skip")
+    suspend fun skip(@Path("id") doseId: String): DoseDto
+
     @POST("doses/{id}/undo")
     suspend fun undo(@Path("id") doseId: String): DoseDto
 }

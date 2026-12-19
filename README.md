@@ -36,18 +36,18 @@ The current API exposes (among others):
 
 The API's existing dose action window and patient access rules remain authoritative. Enterprise endpoints, organisation membership and seat enforcement must be implemented server-side before enabling hospital production use.
 
-## Initial development
+## Current native app surface\n\nThe current Android branch includes the Tended brand mark and colour theme, Individual / Enterprise entry selection, Individual sign-in, a Today dashboard with dose progress and Taken / Skip / Undo actions, medicine list, seven-day dose history, profile and sign-out. Enterprise is currently an information/entry surface only; staff authentication, organisation management, patient assignment and administration audit workflows are not yet enabled.\n\n## Initial development
 
 Open this project in the latest stable Android Studio with JDK 17. The Gradle wrapper will be added with the first local Android Studio setup. Set the API base URL using a local Gradle property or build configuration; do not commit production credentials.
 
 ## Roadmap
 
 - [x] Separate native Android repository and product architecture baseline
-- [ ] Native app shell and Individual / Enterprise mode selection
-- [ ] Authentication and existing individual API integration
-- [ ] Room-backed medicine schedule cache
-- [ ] Exact alarm permission flow, notification channel and reminder receiver
-- [ ] Reboot restoration and reminder action handling
+- [x] Native app shell and Individual / Enterprise mode selection
+- [x] Authentication and existing individual API integration
+- [x] Room-backed medicine schedule cache
+- [x] Exact alarm permission flow, notification channel and reminder receiver
+- [x] Reboot restoration baseline (dose actions from the app; notification action buttons remain to be completed)
 - [ ] Enterprise organisation, role and seat APIs
 - [ ] Staff and patient workflows
 - [ ] Web manager console and subscription billing
