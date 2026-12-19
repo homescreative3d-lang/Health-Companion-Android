@@ -1,4 +1,4 @@
-name: Android Internal APK
+name: Tended Android Internal APK
 
 on:
   push:
@@ -6,21 +6,40 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      web_ref:
+        description: Web repository branch, tag or commit to package
+        required: false
+        default: main
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: tended-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Test and build internal APK
+    name: Build complete Tended Android app
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout Android integration repository
         uses: actions/checkout@v4
+
+      - name: Checkout Tended web product (read-only build input)
+        uses: actions/checkout@v4
+        with:
+          repository: homescreative3d-lang/Health-Tracker-App
+          ref: ${{ inputs.web_ref || 'main' }}
+          path: web-source
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web-source/frontend/package-lock.json
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -28,21 +47,30 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
+      - name: Build web experience and sync native Android shell
+        run: bash scripts/build-android.sh "$GITHUB_WORKSPACE/web-source"
 
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest
+      - name: Run Android unit tests
+        working-directory: web-source/frontend/android
+        run: ./gradlew testDebugUnitTest
 
-      - name: Build debug APK
-        run: gradle :app:assembleDebug
+      - name: Build Android debug APK
+        working-directory: web-source/frontend/android
+        run: ./gradlew assembleDebug
+
+      - name: Verify APK and calculate checksum
+        working-directory: web-source/frontend/android
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          sha256sum "$APK" | tee tended-apk.sha256
 
       - name: Upload internal APK
         uses: actions/upload-artifact@v4
         with:
-          name: health-companion-internal-${{ github.run_number }}-${{ github.sha }}
-          path: app/build/outputs/apk/debug/*.apk
+          name: tended-android-internal-${{ github.run_number }}-${{ github.sha }}
+          path: |
+            web-source/frontend/android/app/build/outputs/apk/debug/*.apk
+            web-source/frontend/android/tended-apk.sha256
           if-no-files-found: error
           retention-days: 30
