@@ -123,6 +123,6 @@ manifest = Path("android/app/src/main/AndroidManifest.xml")
 source = manifest.read_text(encoding="utf-8")
 permission = '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
 if "android.permission.REQUEST_INSTALL_PACKAGES" not in source:
-    source = source.replace("<application", permission + "\\n\\n    <application", 1)
+    source = source.replace("<application", permission + "\n\n    <application", 1)
 manifest.write_text(source, encoding="utf-8")
 PY
