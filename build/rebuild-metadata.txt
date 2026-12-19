@@ -1,0 +1,1 @@
+Rebuild Tended Android APK using the latest Health-Tracker-App main branch, including merged PR #16, with Android PR #6 launcher icon fixes.
