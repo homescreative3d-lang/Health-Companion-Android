@@ -2,9 +2,11 @@
 
 This directory is the Android-owned overlay applied by `scripts/build-android.sh` after Capacitor sync.
 
-- `app/src/main/java/app/tended/care/MainActivity.java` is the native Capacitor host.
-- The host installs the Android splash screen and enables edge-to-edge rendering with readable system bars.
-- The complete Tended product UI, branding, animations and feature flows are built from the web frontend as a read-only input. Android-specific changes must be committed here, not to the web repository.
-- Capacitor Local Notifications and the Tended alarm tones are supplied by the frontend's existing Capacitor Android project and are packaged by the same build.
+- `MainActivity.java`: Capacitor host. Branded splash, light system bars with the web app laid out between them (and above the keyboard), WebView polish, notification-permission request and the alarm-setup prompt.
+- `TendedNativePlugin.java`: `TendedNative` Capacitor plugin used by `web-overlay/` (alarm schedule, session, App updates & alarms screen, update check).
+- `alarms/`: on-device alarm store, `setAlarmClock` scheduling, full-screen alarm, Taken/Snooze actions, reboot/update/time-change restore, missed-alarm report and background dose sync.
+- `update/`: in-app updates from GitHub releases (download, SHA-256 check, PackageInstaller).
+- `AppSettingsActivity.java`: native "App updates & alarms" screen (reliability checklist, test alarm, auto-update toggle, Check for updates).
+- `res/`: themes, colours, adaptive icon definitions and launcher shortcut. Icon bitmaps are rendered at build time from the web app's logo.
 
-The overlay is copied into the temporary web checkout only during CI/local packaging; it does not modify or commit anything to the web repository.
+`web-overlay/src` replaces `src/lib/nativeAlarms.ts` and `src/api/tokenStore.ts` in the temporary web checkout (same exports) and adds `src/native/tendedNative.ts`; the build also adds an "App updates & alarms" row to the Profile screen. Nothing is committed to the web repository.

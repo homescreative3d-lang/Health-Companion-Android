@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the Tended icon: quick access to updates and alarm settings. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="app_settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/tended_shortcut_settings_short"
+        android:shortcutLongLabel="@string/tended_shortcut_settings_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.healthcompanion.android"
+            android:targetClass="app.tended.care.AppSettingsActivity" />
+    </shortcut>
+</shortcuts>
