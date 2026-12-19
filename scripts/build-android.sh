@@ -68,18 +68,18 @@ cat > "$RES/drawable/ic_launcher_foreground.xml" <<'XML'
         android:strokeLineJoin="round" android:pathData="M19,33.5L28.5,43L46,22" />
 </vector>
 XML
-cat > "$RES/values/colors.xml" <<'XML'
-<resources><color name="ic_launcher_background">#0F2A33</color></resources>
+cat > "$RES/values/tended_launcher_colors.xml" <<'XML'
+<resources><color name="tended_launcher_background">#0F2A33</color></resources>
 XML
 cat > "$RES/mipmap-anydpi-v26/ic_launcher.xml" <<'XML'
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background"/>
+    <background android:drawable="@color/tended_launcher_background"/>
     <foreground android:drawable="@drawable/ic_launcher_foreground"/>
 </adaptive-icon>
 XML
 cat > "$RES/mipmap-anydpi-v26/ic_launcher_round.xml" <<'XML'
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ic_launcher_background"/>
+    <background android:drawable="@color/tended_launcher_background"/>
     <foreground android:drawable="@drawable/ic_launcher_foreground"/>
 </adaptive-icon>
 XML
