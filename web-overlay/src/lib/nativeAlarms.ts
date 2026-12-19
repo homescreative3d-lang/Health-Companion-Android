@@ -26,6 +26,26 @@ export async function isNativeApp(): Promise<boolean> {
   }
 }
 
+/** Clears every Tended alarm on the device without changing the saved login session. */
+export async function clearNativeAlarms(): Promise<void> {
+  if (!(await isNativeApp()) || !isAndroidApp()) return;
+  await clearLegacyNotifications();
+  const prefs = loadAlarmPrefs();
+  await TendedNative.syncAlarms({
+    alarms: [],
+    dates: [],
+    tone: BUILT_IN.includes(prefs.tone) ? prefs.tone : "chime",
+    vibrate: prefs.vibrate,
+    alertMode: "notification",
+    leadMinutes: 0,
+    repeatMinutes: 5,
+    finalNotificationEnabled: false,
+    patientIds: [],
+    apiBase: API_BASE,
+    token: tokenStore.get() || "",
+  });
+}
+
 const BUILT_IN = ["chime", "beep", "bells", "pulse"];
 
 /** Stable numeric id per slot (must match AlarmStore.slotId on the native side). */
