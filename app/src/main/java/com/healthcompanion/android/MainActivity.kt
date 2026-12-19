@@ -1,22 +1,41 @@
 package com.healthcompanion.android
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
+import com.healthcompanion.android.network.ApiClient
+import com.healthcompanion.android.network.AuthRepository
+import com.healthcompanion.android.network.SessionStore
+import com.healthcompanion.android.network.UserDto
+import com.healthcompanion.android.reminders.AlarmAccess
 import com.healthcompanion.android.reminders.ReminderNotifications
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,9 +44,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    ProductModeScreen(
-                        onIndividual = { /* Individual onboarding is the next implementation slice. */ },
-                        onEnterprise = { /* Enterprise onboarding follows server tenant APIs. */ }
+                    HealthCompanionApp(
+                        onRequestExactAlarm = {
+                            AlarmAccess.exactAlarmSettingsIntent(this)?.let(::startActivity)
+                        }
                     )
                 }
             }
@@ -36,7 +56,37 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ProductModeScreen(onIndividual: () -> Unit, onEnterprise: () -> Unit) {
+private fun HealthCompanionApp(onRequestExactAlarm: () -> Unit) {
+    val context = LocalContext.current
+    val sessions = remember { SessionStore(context) }
+    val auth = remember { AuthRepository(ApiClient.auth(context, sessions), sessions) }
+    var mode by remember { mutableStateOf("choose") }
+    var user by remember { mutableStateOf<UserDto?>(null) }
+
+    when {
+        user != null -> SignedInScreen(user!!, onRequestExactAlarm) {
+            auth.signOut()
+            user = null
+            mode = "choose"
+        }
+        mode == "individual" -> LoginScreen(
+            onBack = { mode = "choose" },
+            onLogin = { email, password, complete ->
+                // The composable supplies a suspend callback through its coroutine scope.
+            },
+            auth = auth,
+            onSignedIn = { user = it }
+        )
+        mode == "enterprise" -> EnterpriseIntro(onBack = { mode = "choose" })
+        else -> ModeSelection(
+            onIndividual = { mode = "individual" },
+            onEnterprise = { mode = "enterprise" }
+        )
+    }
+}
+
+@Composable
+private fun ModeSelection(onIndividual: () -> Unit, onEnterprise: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -58,5 +108,113 @@ private fun ProductModeScreen(onIndividual: () -> Unit, onEnterprise: () -> Unit
                 Button(onClick = onEnterprise) { Text("Continue as Enterprise") }
             }
         }
+    }
+}
+
+@Composable
+private fun LoginScreen(
+    onBack: () -> Unit,
+    onLogin: (String, String, (Result<UserDto>) -> Unit) -> Unit,
+    auth: AuthRepository,
+    onSignedIn: (UserDto) -> Unit
+) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Welcome back", style = MaterialTheme.typography.headlineMedium)
+        Text("Sign in to your Health Companion account.")
+        OutlinedTextField(
+            value = email, onValueChange = { email = it; error = null },
+            label = { Text("Email") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+            modifier = Modifier.fillMaxWidth().padding(top = 24.dp)
+        )
+        OutlinedTextField(
+            value = password, onValueChange = { password = it; error = null },
+            label = { Text("Password") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+        )
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+        Button(
+            onClick = {
+                if (email.isBlank() || password.isBlank()) {
+                    error = "Enter your email and password."
+                } else {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        try {
+                            onSignedIn(auth.login(email, password))
+                        } catch (e: Exception) {
+                            error = e.message?.take(180) ?: "Sign-in failed. Please try again."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().padding(top = 20.dp)
+        ) { Text(if (busy) "Signing in…" else "Sign in") }
+        TextButton(onClick = onBack) { Text("Back") }
+    }
+}
+
+@Composable
+private fun EnterpriseIntro(onBack: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Health Companion for organisations", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            "Enterprise access will be activated through an organisation invitation. " +
+                "Managers will manage staff seats, patient assignments and care workflows; " +
+                "clinical staff will access only their assigned patients.",
+            modifier = Modifier.padding(top = 16.dp)
+        )
+        Text("Planned seat packages: 4 users · 10 users · Custom", modifier = Modifier.padding(top = 16.dp))
+        Text("Enterprise sign-in is not enabled until tenant and role APIs are implemented.", modifier = Modifier.padding(top = 12.dp))
+        TextButton(onClick = onBack) { Text("Back") }
+    }
+}
+
+@Composable
+private fun SignedInScreen(user: UserDto, onRequestExactAlarm: () -> Unit, onSignOut: () -> Unit) {
+    val context = LocalContext.current
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Hello, ${user.displayName}", style = MaterialTheme.typography.headlineMedium)
+        Text("You're signed in to Health Companion.")
+        Text("Medicine and dose screens are the next integration slice.", modifier = Modifier.padding(top = 12.dp))
+        Button(
+            onClick = {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                onRequestExactAlarm()
+            },
+            modifier = Modifier.fillMaxWidth().padding(top = 24.dp)
+        ) { Text("Set up medicine reminders") }
+        Text("Allow notifications and exact alarms in Android settings for scheduled reminders. Device settings can still affect delivery.")
+        TextButton(onClick = onSignOut) { Text("Sign out") }
     }
 }
