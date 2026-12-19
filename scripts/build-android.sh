@@ -115,3 +115,14 @@ p.write_text("""<?xml version="1.0" encoding="utf-8"?>
 PY
 
 echo "Prepared Tended Android package from web frontend at $(git -C "$WEB_REPO_DIR" rev-parse --short HEAD)"
+
+# Permit the app to hand downloaded, user-approved APK updates to Android's package installer.
+python3 - <<'PY'
+from pathlib import Path
+manifest = Path("android/app/src/main/AndroidManifest.xml")
+source = manifest.read_text(encoding="utf-8")
+permission = '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+if "android.permission.REQUEST_INSTALL_PACKAGES" not in source:
+    source = source.replace("<application", permission + "\\n\\n    <application", 1)
+manifest.write_text(source, encoding="utf-8")
+PY
