@@ -38,6 +38,8 @@ export interface TendedNativePlugin {
     plannedUntil?: number;
     /** Time zone of each patient's plan. */
     zones?: Record<string, string>;
+    /** Doses already taken or skipped: whatever rings for them stops. */
+    recorded?: string[];
     apiBase: string;
     token: string;
   }): Promise<{ scheduled: number; problems: number }>;

@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
@@ -36,6 +37,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         setUpSystemBars();
         setUpWebView();
+        setUpBack();
         applyAppearance(TendedPrefs.ui(this).getBoolean("dark", false));
 
         // Make sure stored alarms are registered with Android and background work is scheduled,
@@ -74,6 +76,22 @@ public class MainActivity extends BridgeActivity {
         bars.setAppearanceLightNavigationBars(!dark);
         // No flash before the first paint.
         if (getBridge() != null) getBridge().getWebView().setBackgroundColor(dark ? APP_BACKGROUND_DARK : APP_BACKGROUND);
+    }
+
+    /** Back closes what is open, then goes to Today, and only from there leaves the app (see back.ts). */
+    private void setUpBack() {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (getBridge() == null) {
+                    moveTaskToBack(true);
+                    return;
+                }
+                getBridge().getWebView().evaluateJavascript("window.tendedBack ? window.tendedBack() : false", done -> {
+                    if (!"true".equals(done)) moveTaskToBack(true);
+                });
+            }
+        });
     }
 
     private void setUpWebView() {

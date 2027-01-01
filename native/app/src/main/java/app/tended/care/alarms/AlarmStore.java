@@ -29,6 +29,8 @@ public final class AlarmStore {
     private static final String KEY_OFFLINE = "recordedOffline";
     /** Alarms older than this are dropped from storage. */
     private static final long KEEP_PAST_MS = 26L * 60 * 60_000;
+    /** A reminder this late still rings. Later than that it is reported as missed. */
+    static final long LATE_MS = 10 * 60_000;
 
     private AlarmStore() {}
 
@@ -51,11 +53,6 @@ public final class AlarmStore {
         return out;
     }
 
-    public static synchronized JSONObject get(Context c, int id) {
-        for (JSONObject a : all(c)) if (a.optInt("id") == id) return a;
-        return null;
-    }
-
     /**
      * Replaces every stored alarm for the given dates with {@code items}; alarms for other dates
      * are kept. Returns true if the stored schedule changed.
@@ -66,11 +63,29 @@ public final class AlarmStore {
         for (JSONObject a : all(c)) {
             boolean snooze = "snooze".equals(a.optString("source"));
             if (a.optLong("at") < cutoff) continue;
-            if (!snooze && dates.contains(a.optString("date"))) continue;
+            // The new plan only has what is still to come. One that is due this moment must not get lost.
+            if (!snooze && !isWaiting(c, a) && dates.contains(a.optString("date"))) continue;
             merged.put(a.optInt("id"), a);
         }
         for (JSONObject a : items) merged.put(a.optInt("id"), a);
         return save(c, new ArrayList<>(merged.values()));
+    }
+
+    /** Due, and not rung or recorded yet. */
+    private static boolean isWaiting(Context c, JSONObject a) {
+        long late = System.currentTimeMillis() - a.optLong("at");
+        return late >= 0 && late < LATE_MS && !isFired(c, a.optInt("id")) && !isHandled(c, a.optString("doseId"));
+    }
+
+    /** Everything that should ring now, each handed out once. */
+    static synchronized List<JSONObject> takeDue(Context c) {
+        List<JSONObject> out = new ArrayList<>();
+        for (JSONObject a : all(c)) {
+            if (!isWaiting(c, a)) continue;
+            markFired(c, a.optInt("id"));
+            out.add(a);
+        }
+        return out;
     }
 
     public static synchronized void add(Context c, JSONObject item) {

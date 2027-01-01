@@ -38,6 +38,8 @@ schedule and session to the native layer in `native/`, which:
   Doze, shows the next alarm on the lock screen). Clock and time-zone changes reschedule alarms.
 - **Shows a full-screen alarm over the lock screen** with an insistent sound on the alarm stream,
   plus **Taken / Snooze 5 min / Dismiss**. "Taken" records the dose through the API directly.
+  Everything due at one moment rings as one alarm, and one tap answers it. Dismissing an early
+  reminder also stops its repeats, but the dose still rings at its own time.
 - **Sets 31 days of reminders at once**, worked out on the phone. They come with or without a connection,
   in alarm and in notification mode. Android allows 500 per app, so the nearest 400 are set and the rest
   follow. An ended session never removes them; only signing out does.
@@ -61,6 +63,7 @@ The app has its own screens in this repository. The server rules stay the web ap
 - `web-overlay/src/android/screens/`: one file per screen. `index.tsx` says which screen opens for which
   address. Any address it doesn't list shows the web app's own screen with the Android bar on top.
 - `web-overlay/src/android/`: shared parts, styles, draggable sheets, tour, sharing and display settings.
+- `web-overlay/src/android/back.ts`: what the phone's Back button does. It leaves the app only from Today.
 - `scripts/apply_android_ui.py`: connects them to the web app at build time and makes the dark colours.
 
 If the web app changes a line the script looks for, the build stops and names the file. Phones keep the
