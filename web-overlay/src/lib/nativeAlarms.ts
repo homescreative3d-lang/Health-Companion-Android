@@ -1,20 +1,18 @@
 /**
- * Native (Android app) alarms: ring on a locked phone (Android overlay of the web module).
+ * Alarms on a locked or closed phone (Android overlay of the web module, same exports).
  *
- * Same exports as the web version. Inside the Android app the upcoming reminder slots are handed
- * to the native Tended layer, which stores them on the device and rings them with
- * AlarmManager.setAlarmClock (exact, works in Doze). The native layer restores them after a
- * reboot or app update, reports reminders missed while the phone was off, and refreshes today's
- * and tomorrow's doses from the API in the background, so alarms keep coming even if the app
- * is not opened. In a browser these functions do nothing.
+ * The work is in `android/device/alarms.ts`, which plans a month ahead from the phone's own data. Until
+ * that data has been fetched once, this hands over today's doses as before.
  */
 import type { Dose } from "../api";
 import { API_BASE } from "../api/client";
 import { tokenStore } from "../api/tokenStore";
-import { scheduledAt, today } from "./dates";
+import { alarmsFor, handedOver, refreshAlarms } from "../android/device/alarms";
+import { phone } from "../android/device/phone";
 import type { AlertMode } from "../hooks/useAlarms";
+import { isAndroidApp, TendedNative } from "../native/tendedNative";
 import { loadAlarmPrefs } from "./alarmSound";
-import { isAndroidApp, TendedNative, type NativeAlarm } from "../native/tendedNative";
+import { today } from "./dates";
 
 /** True when running inside the native app. */
 export async function isNativeApp(): Promise<boolean> {
@@ -26,59 +24,14 @@ export async function isNativeApp(): Promise<boolean> {
   }
 }
 
-/** Clears every Tended alarm on the device without changing the saved login session. */
-export async function clearNativeAlarms(): Promise<void> {
-  if (!(await isNativeApp()) || !isAndroidApp()) return;
-  await clearLegacyNotifications();
-  const prefs = loadAlarmPrefs();
-  await TendedNative.syncAlarms({
-    alarms: [],
-    dates: [],
-    tone: BUILT_IN.includes(prefs.tone) ? prefs.tone : "chime",
-    vibrate: prefs.vibrate,
-    alertMode: "notification",
-    leadMinutes: 0,
-    repeatMinutes: 5,
-    finalNotificationEnabled: false,
-    patientIds: [],
-    apiBase: API_BASE,
-    token: tokenStore.get() || "",
-  });
-}
-
-const BUILT_IN = ["chime", "beep", "bells", "pulse"];
-
-/** Stable numeric id per slot (must match AlarmStore.slotId on the native side). */
-function slotId(doseId: string, at: number): number {
-  let h = 0;
-  for (const c of `${doseId}|${at}`) h = (Math.imul(31, h) + c.charCodeAt(0)) | 0;
-  return Math.abs(h) % 2_000_000_000;
-}
-
-let legacyCleared = false;
-
-/** Earlier builds scheduled Capacitor local notifications; cancel them so nothing rings twice. */
-async function clearLegacyNotifications() {
-  if (legacyCleared) return;
-  legacyCleared = true;
-  try {
-    const { LocalNotifications } = await import("@capacitor/local-notifications");
-    const pending = await LocalNotifications.getPending();
-    if (pending.notifications.length)
-      await LocalNotifications.cancel({
-        notifications: pending.notifications.map((n) => ({ id: n.id })),
-      });
-  } catch {
-    /* plugin missing: nothing to clear */
-  }
-}
-
 /**
- * Replaces the device's alarms for the given doses' dates with their upcoming slots.
- * Call after doses, settings or the alarm sound change.
- * @param doses - Today's doses (all patients the user acts for).
- * @param timing - Alert mode and reminder cadence.
+ * Does nothing on purpose. The web app calls this whenever nobody is signed in, which is also the case
+ * for a moment at every start and after a session ends. Medicine alarms must survive both, so only
+ * signing out removes them (see `tokenStore.forget`).
  */
+export async function clearNativeAlarms(): Promise<void> {}
+
+/** Called by the web app after doses or reminder settings change. */
 export async function syncNativeAlarms(
   doses: { dose: Dose; patientName: string }[],
   timing: {
@@ -88,53 +41,20 @@ export async function syncNativeAlarms(
     finalNotificationEnabled: boolean;
   },
 ): Promise<void> {
-  if (!(await isNativeApp()) || !isAndroidApp()) return;
-  await clearLegacyNotifications();
-
+  if (!isAndroidApp()) return;
+  await refreshAlarms().catch(() => {});
+  if (handedOver()) return;
   const prefs = loadAlarmPrefs();
-  const now = Date.now();
-  const alarms: NativeAlarm[] = [];
-  const dates = new Set<string>([today()]);
-  const patientIds = new Set<string>();
-  for (const { dose, patientName } of doses) {
-    const date = dose.date || today();
-    dates.add(date);
-    if (dose.patientId) patientIds.add(dose.patientId);
-    if (["taken", "skipped", "rescheduled"].includes(dose.status)) continue;
-    const due = scheduledAt(date, dose.time).getTime();
-    const slots: number[] = [];
-    if (timing.leadMinutes > 0)
-      for (
-        let at = due - timing.leadMinutes * 60_000;
-        at < due;
-        at += Math.max(1, timing.repeatMinutes) * 60_000
-      )
-        slots.push(at);
-    if (timing.finalNotificationEnabled || timing.leadMinutes === 0) slots.push(due);
-    const time = new Date(due).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    for (const at of slots.filter((a) => a > now))
-      alarms.push({
-        id: slotId(dose.id, at),
-        at,
-        due,
-        doseId: dose.id,
-        date,
-        kind: at < due ? "before" : "due",
-        title: `⏰ ${dose.medName}${dose.doseAmount ? `: take ${dose.doseAmount}` : ""}`,
-        body: `${patientName ? patientName + " · " : ""}${at < due ? "Coming up at" : "Due now"} ${time}`,
-      });
-  }
-
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const list = doses.map(({ dose, patientName }) => ({ ...dose, date: dose.date || today(), patientName }));
   await TendedNative.syncAlarms({
-    alarms,
-    dates: [...dates],
-    tone: BUILT_IN.includes(prefs.tone) ? prefs.tone : "chime",
+    alarms: alarmsFor(list, Object.fromEntries(list.map((d) => [d.patientId, zone])), timing, Date.now()),
+    // Without doses there is nothing to replace; the phone fetches them itself in the background.
+    dates: list.length ? [today()] : [],
+    tone: ["chime", "beep", "bells", "pulse"].includes(prefs.tone) ? prefs.tone : "chime",
     vibrate: prefs.vibrate,
-    alertMode: timing.alertMode,
-    leadMinutes: timing.leadMinutes,
-    repeatMinutes: timing.repeatMinutes,
-    finalNotificationEnabled: timing.finalNotificationEnabled,
-    patientIds: [...patientIds],
+    ...timing,
+    patientIds: [...new Set(list.map((d) => d.patientId))],
     apiBase: API_BASE,
     token: tokenStore.get() || "",
   });

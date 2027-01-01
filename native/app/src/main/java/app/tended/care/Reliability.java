@@ -10,6 +10,7 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import androidx.core.app.NotificationManagerCompat;
 import app.tended.care.alarms.AlarmScheduler;
+import app.tended.care.alarms.AlarmStore;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -46,10 +47,11 @@ public final class Reliability {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = c.getSystemService(NotificationManager.class);
-            NotificationChannel ch = nm.getNotificationChannel(AlarmScheduler.alarmChannel(c));
+            boolean quiet = "notification".equals(AlarmStore.alertMode(c));
+            NotificationChannel ch = nm.getNotificationChannel(quiet ? AlarmScheduler.reminderChannel(c) : AlarmScheduler.alarmChannel(c));
             boolean on = ch == null || ch.getImportance() >= NotificationManager.IMPORTANCE_HIGH;
-            out.add(new Check("channel", "Alarm sound on",
-                "Medicine alarms must be set to make sound and pop on screen.", on,
+            out.add(new Check("channel", "Reminder sound on",
+                "Medicine reminders must be set to make sound and pop on screen.", on,
                 new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
                     .putExtra(Settings.EXTRA_CHANNEL_ID, ch == null ? "" : ch.getId())));

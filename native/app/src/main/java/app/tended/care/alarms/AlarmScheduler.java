@@ -19,7 +19,9 @@ import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -37,7 +39,11 @@ public final class AlarmScheduler {
     public static final String ACTION_FIRE = "app.tended.care.action.ALARM_FIRE";
     public static final String EXTRA_ID = "alarmId";
     /** At most this many OS alarms at once (Android allows ~500 per app). */
-    private static final int MAX_SCHEDULED = 250;
+    private static final int MAX_SCHEDULED = 400;
+    /** Gentle reminders, for people who chose notifications instead of a ringing alarm. */
+    private static final String CH_REMINDER = "tended_reminder";
+    private static final int NOTE_OPEN_APP = 7_000_002;
+    private static final long DAY = 24L * 60 * 60_000;
     private static final String CH_MISSED = "tended_missed";
     private static final String KEY_SCHEDULED = "scheduledIds";
     private static final long RING_TIMEOUT_MS = 10 * 60_000;
@@ -49,21 +55,20 @@ public final class AlarmScheduler {
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         SharedPreferences p = TendedPrefs.alarms(c);
         Set<Integer> previous = parseIds(p.getString(KEY_SCHEDULED, ""));
-        Set<Integer> now = new LinkedHashSet<>();
         long t = System.currentTimeMillis();
-        boolean alarmsOn = !"notification".equals(AlarmStore.alertMode(c));
-
-        if (alarmsOn) {
-            for (JSONObject a : AlarmStore.all(c)) {
-                if (now.size() >= MAX_SCHEDULED) break;
-                int id = a.optInt("id");
-                long at = a.optLong("at");
-                if (at <= t || AlarmStore.isFired(c, id) || AlarmStore.isHandled(c, a.optString("doseId"))) continue;
-                schedule(c, am, id, at);
-                now.add(id);
-            }
+        // Nearest first. Later ones follow each time an alarm fires, every hour and after a restart.
+        Map<Integer, Long> next = new LinkedHashMap<>();
+        for (JSONObject a : AlarmStore.all(c)) {
+            if (next.size() >= MAX_SCHEDULED) break;
+            int id = a.optInt("id");
+            long at = a.optLong("at");
+            if (at <= t || AlarmStore.isFired(c, id) || AlarmStore.isHandled(c, a.optString("doseId"))) continue;
+            next.put(id, at);
         }
-        for (int id : previous) if (!now.contains(id)) cancel(c, am, id);
+        // Old ones go first: Android throws if an app ever holds more than 500 at once.
+        for (int id : previous) if (!next.containsKey(id)) cancel(c, am, id);
+        for (Map.Entry<Integer, Long> e : next.entrySet()) schedule(c, am, e.getKey(), e.getValue());
+        Set<Integer> now = next.keySet();
         StringBuilder sb = new StringBuilder();
         for (int id : now) sb.append(id).append(',');
         p.edit().putString(KEY_SCHEDULED, sb.toString()).apply();
@@ -161,8 +166,81 @@ public final class AlarmScheduler {
         return id;
     }
 
+    /** Reminds about one stored slot: a ringing alarm, or a notification for people who chose that. */
+    public static void remind(Context c, JSONObject a) {
+        if ("notification".equals(AlarmStore.alertMode(c)) && !"test".equals(a.optString("kind"))) notifyOnce(c, a);
+        else ring(c, a);
+    }
+
+    public static String reminderChannel(Context c) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = c.getSystemService(NotificationManager.class);
+            if (nm.getNotificationChannel(CH_REMINDER) == null) {
+                NotificationChannel ch = new NotificationChannel(CH_REMINDER, "Medicine reminders", NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("One sound when a dose is due");
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+        }
+        return CH_REMINDER;
+    }
+
+    /** One notification for each dose: a later reminder replaces the earlier one and sounds again. */
+    private static void notifyOnce(Context c, JSONObject a) {
+        int id = a.optInt("id");
+        String doseId = a.optString("doseId");
+        int shown = AlarmStore.slotId(doseId, 0);
+        PendingIntent open = PendingIntent.getActivity(
+            c, shown, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, reminderChannel(c))
+            .setSmallIcon(smallIcon(c))
+            .setColor(0xFF0B7A6E)
+            .setContentTitle(a.optString("title", "Medicine reminder"))
+            .setContentText(a.optString("body", ""))
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(open)
+            .setAutoCancel(true);
+        if ("due".equals(a.optString("kind", "due"))) b.addAction(0, "Taken", action(c, AlarmActionReceiver.ACTION_TAKEN, id, doseId));
+        b.addAction(0, "Snooze 5 min", action(c, AlarmActionReceiver.ACTION_SNOOZE, id, doseId));
+        try {
+            NotificationManagerCompat.from(c).notify(shown, b.build());
+        } catch (SecurityException ignored) {
+            // notification permission revoked; the app shows a warning on Today
+        }
+    }
+
+    /**
+     * The phone holds a month of alarms. If nobody opens the app and it can't reach the server either,
+     * they would run out without a sound, so it asks to be opened a few days before.
+     */
+    public static void warnIfRunningOut(Context c) {
+        long until = AlarmStore.plannedUntil(c);
+        long now = System.currentTimeMillis();
+        if (until == 0 || until - now > 4 * DAY || AlarmStore.all(c).isEmpty()) return;
+        if (now - AlarmStore.lastWarned(c) < DAY) return;
+        AlarmStore.setLastWarned(c, now);
+        PendingIntent open = PendingIntent.getActivity(
+            c, 2, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        try {
+            NotificationManagerCompat.from(c).notify(NOTE_OPEN_APP, new NotificationCompat.Builder(c, reminderChannel(c))
+                .setSmallIcon(smallIcon(c))
+                .setColor(0xFF0B7A6E)
+                .setContentTitle("Open Tended to keep your reminders")
+                .setContentText("This phone has reminders for only a few more days.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build());
+        } catch (SecurityException ignored) {
+            // no notification permission
+        }
+    }
+
     /** Shows the ringing alarm for one stored slot. */
-    public static void ring(Context c, JSONObject a) {
+    private static void ring(Context c, JSONObject a) {
         int id = a.optInt("id");
         String doseId = a.optString("doseId");
         String kind = a.optString("kind", "due");
@@ -206,6 +284,8 @@ public final class AlarmScheduler {
 
     public static void stopRinging(Context c, int id) {
         NotificationManagerCompat.from(c).cancel(id);
+        JSONObject a = AlarmStore.get(c, id);
+        if (a != null) NotificationManagerCompat.from(c).cancel(AlarmStore.slotId(a.optString("doseId"), 0));
     }
 
     static PendingIntent action(Context c, String action, int id, String doseId) {
@@ -254,7 +334,7 @@ public final class AlarmScheduler {
             long at = a.optLong("at");
             int id = a.optInt("id");
             String dose = a.optString("doseId");
-            if (at > t - 60_000 || at < t - 6L * 60 * 60_000) continue;
+            if (at > t - 60_000 || at < t - DAY) continue;
             if (AlarmStore.isFired(c, id) || AlarmStore.isHandled(c, dose) || "test".equals(a.optString("kind"))) continue;
             AlarmStore.markFired(c, id);
             if (doses.add(dose)) {

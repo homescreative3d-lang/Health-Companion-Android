@@ -15,8 +15,8 @@ public class AlarmReceiver extends BroadcastReceiver {
         JSONObject a = AlarmStore.get(context, id);
         if (a == null || AlarmStore.isFired(context, id) || AlarmStore.isHandled(context, a.optString("doseId"))) return;
         AlarmStore.markFired(context, id);
-        if ("notification".equals(AlarmStore.alertMode(context))) return;
-        AlarmScheduler.ring(context, a);
+        AlarmScheduler.remind(context, a);
+        AlarmScheduler.rescheduleAll(context); // moves the next ones up, with or without a connection
         // Top up the schedule (e.g. tomorrow's doses) while the phone is awake.
         if (TendedPrefs.isUnlocked(context)) TendedJobService.syncSoon(context);
     }

@@ -16,6 +16,11 @@ public final class Api {
         AuthException() { super("Session expired"); }
     }
 
+    /** The server answered, and said no. */
+    public static final class RefusedException extends IOException {
+        RefusedException(int code) { super("HTTP " + code); }
+    }
+
     private Api() {}
 
     public static String get(Context c, String path) throws IOException {
@@ -38,6 +43,7 @@ public final class Api {
             conn.setConnectTimeout(15_000);
             conn.setReadTimeout(20_000);
             conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("X-Tended-App", "android");
             conn.setRequestProperty("Authorization", "Bearer " + token);
             if (body != null) {
                 conn.setDoOutput(true);
@@ -48,6 +54,7 @@ public final class Api {
             }
             int code = conn.getResponseCode();
             if (code == 401) throw new AuthException();
+            if (code >= 400 && code < 500 && code != 408 && code != 429) throw new RefusedException(code);
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
             return read(conn.getInputStream());
         } finally {

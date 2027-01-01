@@ -26,6 +26,7 @@ import com.getcapacitor.BridgeActivity;
 /** Native host for the complete Tended web experience. */
 public class MainActivity extends BridgeActivity {
     private static final int APP_BACKGROUND = 0xFFF6F8FB;
+    private static final int APP_BACKGROUND_DARK = 0xFF0B1B21;
     private static final long REMIND_AGAIN_MS = 3L * 24 * 60 * 60_000;
 
     @Override
@@ -35,6 +36,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         setUpSystemBars();
         setUpWebView();
+        applyAppearance(TendedPrefs.ui(this).getBoolean("dark", false));
 
         // Make sure stored alarms are registered with Android and background work is scheduled,
         // even if the phone skipped a broadcast (e.g. app force-stopped and reopened).
@@ -46,17 +48,13 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * Draws the web app between the status bar and the navigation bar (and above the keyboard)
-     * with matching light bars, instead of letting content slide underneath them. Android 15
+     * with matching bars, instead of letting content slide underneath them. Android 15
      * forces edge-to-edge, so insets are applied explicitly on every version.
      */
     private void setUpSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
-        getWindow().getDecorView().setBackgroundColor(Color.WHITE);
-        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        bars.setAppearanceLightStatusBars(true);
-        bars.setAppearanceLightNavigationBars(true);
 
         View content = findViewById(android.R.id.content);
         ViewCompat.setOnApplyWindowInsetsListener(content, (v, insets) -> {
@@ -68,10 +66,19 @@ public class MainActivity extends BridgeActivity {
         ViewCompat.requestApplyInsets(content);
     }
 
+    /** Colours everything around the page to match it, so a dark page has no white edges or flash. */
+    void applyAppearance(boolean dark) {
+        getWindow().getDecorView().setBackgroundColor(dark ? APP_BACKGROUND_DARK : APP_BACKGROUND);
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        bars.setAppearanceLightStatusBars(!dark);
+        bars.setAppearanceLightNavigationBars(!dark);
+        // No flash before the first paint.
+        if (getBridge() != null) getBridge().getWebView().setBackgroundColor(dark ? APP_BACKGROUND_DARK : APP_BACKGROUND);
+    }
+
     private void setUpWebView() {
         if (getBridge() == null) return;
         WebView web = getBridge().getWebView();
-        web.setBackgroundColor(APP_BACKGROUND); // no white flash before the first paint
         web.setOverScrollMode(View.OVER_SCROLL_NEVER); // no stretch/glow on an app-like UI
         WebSettings s = web.getSettings();
         // Respect the user's font size, but cap it so fixed-height bars and buttons don't break.

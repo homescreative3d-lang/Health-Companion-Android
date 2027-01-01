@@ -6,12 +6,14 @@ import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
+import app.tended.care.alarms.AlarmScheduler;
 import app.tended.care.alarms.DoseSync;
 import app.tended.care.update.UpdateManager;
 
 /**
  * Background work that runs even when Tended is closed:
- * - every hour: refresh today's and tomorrow's alarms from the server;
+ * - every hour: register the next alarms with Android, and refresh today's and tomorrow's from the
+ *   server when there is a connection;
  * - every 6 hours: check for an app update and install it when auto-update is on.
  */
 public class TendedJobService extends JobService {
@@ -25,10 +27,11 @@ public class TendedJobService extends JobService {
         JobScheduler js = c.getSystemService(JobScheduler.class);
         if (js == null) return;
         ComponentName svc = new ComponentName(c, TendedJobService.class);
-        if (pending(js, JOB_SYNC) == null) {
+        // Earlier versions only ran this with a connection, so an old registration is replaced.
+        JobInfo sync = pending(js, JOB_SYNC);
+        if (sync == null || sync.getNetworkType() != JobInfo.NETWORK_TYPE_NONE) {
             js.schedule(new JobInfo.Builder(JOB_SYNC, svc)
                 .setPeriodic(HOUR)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
                 .build());
         }
@@ -62,7 +65,12 @@ public class TendedJobService extends JobService {
         new Thread(() -> {
             try {
                 if (params.getJobId() == JOB_UPDATE) UpdateManager.backgroundCheck(c);
-                else DoseSync.run(c);
+                else {
+                    // First from what the phone already has, so no connection is needed to keep ringing.
+                    AlarmScheduler.rescheduleAll(c);
+                    DoseSync.run(c);
+                    AlarmScheduler.warnIfRunningOut(c);
+                }
             } catch (RuntimeException ignored) {
                 // never crash the app from background work
             }
