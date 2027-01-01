@@ -118,9 +118,10 @@ s = p.read_text(encoding="utf-8")
 if "TendedJobService" not in s:
     permissions = """
     <!-- Tended native layer: exact alarms (alarm-clock style), full-screen alarm over the lock
-         screen, battery-optimisation request, background refresh and self-updates. -->
+         screen and other apps, battery-optimisation request, background refresh and self-updates. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -159,6 +160,11 @@ if "TendedJobService" not in s:
             </intent-filter>
         </receiver>
         <receiver android:name=".update.UpdateStatusReceiver" android:exported="false" />
+        <receiver android:name=".update.DownloadReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".TendedJobService"
             android:exported="false"

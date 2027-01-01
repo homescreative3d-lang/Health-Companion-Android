@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -24,11 +25,14 @@ import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONObject;
 
-/** Full-screen alarm shown over the lock screen while a medicine reminder rings. */
+/** Full-screen alarm shown over the lock screen and over other apps while a medicine reminder rings. */
 public class AlarmActivity extends Activity {
     /** The open alarm screen, if any, so that it follows what happens elsewhere. */
     private static AlarmActivity open;
+    /** The screen can open under a finger that is typing in another app, so it ignores the first touches. */
+    private static final long SETTLE_MS = 800;
     private List<JSONObject> now = new ArrayList<>();
+    private long openedAt;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -41,12 +45,14 @@ public class AlarmActivity extends Activity {
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         open = this;
+        openedAt = SystemClock.elapsedRealtime();
         load();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        openedAt = SystemClock.elapsedRealtime();
         load();
     }
 
@@ -188,7 +194,9 @@ public class AlarmActivity extends Activity {
         if (bg == 0xFFFFFFFF) shape.setStroke(dp(1), 0xFFC9D3DD);
         b.setBackground(shape);
         b.setStateListAnimator(null);
-        b.setOnClickListener(onClick);
+        b.setOnClickListener(v -> {
+            if (SystemClock.elapsedRealtime() - openedAt >= SETTLE_MS) onClick.onClick(v);
+        });
         return b;
     }
 

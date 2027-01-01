@@ -4,7 +4,7 @@ import { api, type Dose, type HistoryRow } from "../../api";
 import { useCare } from "../../hooks/CareAppContext";
 import { addDays, fmtTime, today, toLocalIsoDate } from "../../lib/dates";
 import { err } from "../../lib/errors";
-import { dayMonth, loadHistory, markOf } from "../facts";
+import { dayMonth, loadHistory, markOf, useNews } from "../facts";
 import { Mark, MarkKey } from "./History";
 import { Card, MedArt, Note, Page, Row, Tile, go } from "../parts";
 
@@ -24,8 +24,9 @@ export function Calendar() {
   const blanks = (first.getDay() + 6) % 7;
   const date = (d: number) => `${month}-${String(d).padStart(2, "0")}`;
 
+  const news = useNews();
+  useEffect(() => setRows([]), [id, month]);
   useEffect(() => {
-    setRows([]);
     if (!id || date(1) > today()) return;
     let live = true;
     const end = date(count);
@@ -36,11 +37,11 @@ export function Calendar() {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, month]);
+  }, [id, month, news]);
+  useEffect(() => setDoses(null), [id, day]);
   useEffect(() => {
     if (!id) return;
     let live = true;
-    setDoses(null);
     setError("");
     api
       .getDoses(day, id)
@@ -49,7 +50,7 @@ export function Calendar() {
     return () => {
       live = false;
     };
-  }, [id, day, meds]);
+  }, [id, day, meds, news]);
 
   const move = (by: number) => {
     const next = toLocalIsoDate(new Date(y, m - 1 + by, 1));

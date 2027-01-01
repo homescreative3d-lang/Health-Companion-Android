@@ -51,6 +51,46 @@ def patch_code(front):
     ])
     patch(src / "hooks/useCareApp.ts", [
         ("  const signOut = () => {\n", "  const signOut = () => {\n    tokenStore.forget();\n"),
+        ('import { useHashRoute } from "./useHashRoute";\n', 'import { useHashRoute } from "./useHashRoute";\nimport { useNews } from "../android/facts";\nimport { phone } from "../android/device/phone";\n'),
+        # Reading is free here, and each time the server is asked in the background what changed.
+        ("const DOSE_REFRESH_MS = 60_000;", "const DOSE_REFRESH_MS = 20_000;"),
+        # The screens show the copy on the phone first. When the server knew something newer, they read again.
+        ("  // Today's dose count for the sidebar,", """  const news = useNews();
+  const shownNews = useRef(news);
+  useEffect(() => phone.onEnded(signedOut), [signedOut]);
+  useEffect(() => {
+    if (!user || news === shownNews.current) return;
+    shownNews.current = news;
+    let current = true;
+    const id = patient?.id;
+    void Promise.all([
+      api.me(),
+      api.getFamily(),
+      api.getPatients(),
+      id ? api.getMedicines(id) : [],
+      id ? api.getDoses(selectedDate, id) : [],
+    ])
+      .then(([u, f, ps, m, d]) => {
+        if (!current) return;
+        const visible = u.isLinkedPatient ? ps.filter((p) => p.isMyPatientProfile || p.name) : ps;
+        const same = visible.find((p) => p.id === id);
+        // Someone this account may no longer see must not stay on the screen.
+        if (id && !same) return window.location.reload();
+        setUser(u);
+        setFamily(f);
+        setPatients(visible);
+        if (same) setPatient(same);
+        setMeds(m);
+        setDoses(d);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [news, user?.id, patient?.id, selectedDate]);
+
+  // Today's dose count for the sidebar,"""),
     ])
     # The phone rings by itself, also while the app is open. A second alarm in the page would keep ringing.
     patch(src / "hooks/useAlarms.ts", [

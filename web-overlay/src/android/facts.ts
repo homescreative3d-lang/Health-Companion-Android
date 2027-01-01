@@ -1,5 +1,5 @@
 /** Small facts the Android screens share: stock in words, allergies, readings and ages. */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   api,
   type HistoryRow,
@@ -11,6 +11,7 @@ import {
 import { frequencyLabel, isPausedOn, scheduleOn } from "../constants/options";
 import { addDays, fmtTime, part, today, type DayPart } from "../lib/dates";
 import { formatQty, parseDose } from "../lib/doseQuantity";
+import { phone } from "./device/phone";
 
 export const dayMonth = (d: string, year = false) => {
   const [y, m, day] = d.split("-").map(Number);
@@ -104,10 +105,14 @@ export const loadHistory = (patientId: string, from: string, to: string, medicin
     `?${new URLSearchParams({ patientIds: patientId, from, to, ...(medicine ? { medicineName: medicine } : {}) })}`,
   );
 
+/** Changes when the server knew something newer. Screens that read by themselves depend on it. */
+export const useNews = () => useSyncExternalStore(phone.watch, () => phone.state().news);
+
 // ---------- health records ----------
 export function useRecords(patientId: string, on = true) {
   const [records, setRecords] = useState<MedicalRecord[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const news = useNews();
   const reload = useCallback(() => {
     if (!patientId || !on) return;
     let live = true;
@@ -120,10 +125,8 @@ export function useRecords(patientId: string, on = true) {
       live = false;
     };
   }, [patientId, on]);
-  useEffect(() => {
-    setRecords(null);
-    return reload();
-  }, [reload]);
+  useEffect(() => setRecords(null), [patientId]);
+  useEffect(() => reload(), [reload, news]);
   return { records, failed, reload };
 }
 /** Allergies as the family wrote them down. Tended never guesses one. */

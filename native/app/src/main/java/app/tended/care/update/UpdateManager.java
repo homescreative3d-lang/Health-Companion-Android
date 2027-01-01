@@ -1,23 +1,30 @@
 package app.tended.care.update;
 
+import android.app.DownloadManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import app.tended.care.AppSettingsActivity;
+import app.tended.care.AppVisibility;
+import app.tended.care.MainActivity;
 import app.tended.care.TendedPrefs;
 import app.tended.care.alarms.AlarmScheduler;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -25,62 +32,78 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
  * In-app updates from the GitHub releases that CI publishes for every change merged to main.
  *
- * The release carries `update.json` ({versionCode, versionName, apkUrl, sha256, notes}). Updates
- * are checked every 6 hours in the background (and on demand from the "App updates & alarms"
- * screen), downloaded, verified against the SHA-256 in the manifest and installed with
- * Android's PackageInstaller. Android asks the user to confirm the first update; from then on
- * (Android 12+) updates install without a prompt.
+ * The release carries `update.json` ({versionCode, versionName, apkUrl, sha256, notes}).
+ *
+ * 1. {@link #check} looks for a newer version, every 6 hours and on demand. It never downloads.
+ * 2. The person is asked. {@link #start} then hands the download to Android's DownloadManager, which
+ *    carries on when Tended is closed and after a lost connection.
+ * 3. {@link #downloaded} verifies the file and gives it to Android's PackageInstaller, also with Tended
+ *    closed. Android may ask for a confirmation; {@link UpdateStatusReceiver} passes that on.
+ *
+ * Every step is saved, so a screen opened later shows what is really going on.
  */
 public final class UpdateManager {
     public static final long CHECK_INTERVAL_MS = 6L * 60 * 60_000;
-    static final String CHANNEL = "tended_updates";
-    static final int NOTIFY_ID = 7_000_100;
+    private static final long ASK_AGAIN_MS = 24L * 60 * 60_000;
+    /** Installing takes seconds. After this long, something went wrong without Android telling us. */
+    private static final long INSTALL_LIMIT_MS = 3L * 60_000;
+    private static final String CHANNEL = "tended_updates";
+    private static final int NOTIFY_ID = 7_000_100;
 
-    public interface Listener {
-        /** Progress or result text, called on a background thread. */
-        void onStatus(String message);
-    }
-
-    /** Outcome of a check. */
-    public enum Result { UP_TO_DATE, AVAILABLE, NEEDS_INSTALL_PERMISSION, INSTALLING, FAILED }
+    /** Where an update stands. */
+    public enum Step { NONE, AVAILABLE, DOWNLOADING, INSTALLING, CONFIRM, FAILED, REINSTALL }
 
     static final class Info {
         int versionCode;
         String versionName;
         String apkUrl;
         String sha256;
-        String notes;
     }
 
     private UpdateManager() {}
 
-    // ---- Preferences ----
+    // ---- State ----
 
-    public static boolean autoUpdate(Context c) {
-        return TendedPrefs.updates(c).getBoolean("auto", true);
+    private static SharedPreferences prefs(Context c) { return TendedPrefs.updates(c); }
+
+    public static Step step(Context c) {
+        try {
+            return Step.valueOf(prefs(c).getString("step", "NONE"));
+        } catch (IllegalArgumentException e) {
+            return Step.NONE;
+        }
     }
 
-    public static void setAutoUpdate(Context c, boolean on) {
-        TendedPrefs.updates(c).edit().putBoolean("auto", on).apply();
-    }
+    /** What to tell the person about it. */
+    public static String lastStatus(Context c) { return prefs(c).getString("status", ""); }
 
-    public static long lastCheck(Context c) {
-        return TendedPrefs.updates(c).getLong("lastCheck", 0);
-    }
+    /** Name of the newer version, if one was found. */
+    public static String newVersion(Context c) { return prefs(c).getString("versionName", ""); }
 
-    public static String lastStatus(Context c) {
-        return TendedPrefs.updates(c).getString("status", "");
-    }
+    public static long lastCheck(Context c) { return prefs(c).getLong("lastCheck", 0); }
 
-    static void setStatus(Context c, String s, Listener l) {
-        TendedPrefs.updates(c).edit().putString("status", s).apply();
-        if (l != null) l.onStatus(s);
+    /** Off unless the person turned it on: updates are then downloaded and installed without asking. */
+    public static boolean withoutAsking(Context c) { return prefs(c).getBoolean("withoutAsking", false); }
+
+    public static void setWithoutAsking(Context c, boolean on) { prefs(c).edit().putBoolean("withoutAsking", on).apply(); }
+
+    /** Changes made in the app that the server doesn't have yet. */
+    public static int waiting(Context c) { return prefs(c).getInt("waiting", 0); }
+
+    public static void setWaiting(Context c, int count) { prefs(c).edit().putInt("waiting", count).apply(); }
+
+    static void set(Context c, Step step, String status) {
+        prefs(c).edit().putString("step", step.name()).putString("status", status).putLong("stepAt", System.currentTimeMillis()).commit();
     }
 
     public static long installedVersionCode(Context c) {
@@ -105,50 +128,170 @@ public final class UpdateManager {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.O || c.getPackageManager().canRequestPackageInstalls();
     }
 
-    // ---- Check / download / install ----
+    // ---- 1. Check ----
 
-    /** Periodic background check. Call off the main thread. */
+    /** Every 6 hours. Call off the main thread. */
     public static void backgroundCheck(Context c) {
-        checkAndInstall(c, false, null);
+        resume(c);
+        if (check(c) != Step.AVAILABLE) return;
+        if (withoutAsking(c) && canInstall(c) && waiting(c) == 0) start(c);
+        else if (shouldAsk(c)) {
+            asked(c);
+            notifyUser(c, "Tended " + newVersion(c) + " is available", "Tap to download and install", settingsIntent(c));
+        }
+    }
+
+    /** Looks for a newer version and says where it stands. Downloads nothing. Call off the main thread. */
+    public static synchronized Step check(Context c) {
+        Step now = step(c);
+        if (now == Step.DOWNLOADING || now == Step.INSTALLING) return now;
+        Info info;
+        try {
+            info = fetchLatest(c);
+        } catch (IOException | JSONException e) {
+            // Keep an update that was already found.
+            if (now == Step.NONE || now == Step.FAILED) set(c, Step.NONE, "Couldn't check for updates. Check your internet connection.");
+            return step(c);
+        }
+        prefs(c).edit()
+            .putLong("lastCheck", System.currentTimeMillis())
+            .putInt("versionCode", info.versionCode)
+            .putString("versionName", info.versionName)
+            .putString("apkUrl", info.apkUrl)
+            .putString("sha256", info.sha256)
+            .commit();
+        if (info.versionCode <= installedVersionCode(c)) set(c, Step.NONE, "Tended is up to date.");
+        else if (isTestBuild(c)) set(c, Step.REINSTALL, REINSTALL);
+        else if (now != Step.CONFIRM) set(c, Step.AVAILABLE, "Version " + info.versionName + " is available.");
+        return step(c);
+    }
+
+    private static final String REINSTALL = "The Tended on this phone is a test version, which Android can't update. "
+        + "Uninstall it once, then install the new one. Updates work by themselves after that.";
+
+    /** Whether to bring an available update up by itself now: once a day at most. */
+    public static boolean shouldAsk(Context c) {
+        return step(c) == Step.AVAILABLE && System.currentTimeMillis() - prefs(c).getLong("askedAt", 0) > ASK_AGAIN_MS;
+    }
+
+    public static void asked(Context c) { prefs(c).edit().putLong("askedAt", System.currentTimeMillis()).commit(); }
+
+    // ---- 2. Download ----
+
+    /** The person agreed: downloads and installs, whether Tended stays open or not. Call off the main thread. */
+    public static synchronized void start(Context c) {
+        Step now = step(c);
+        if (now == Step.DOWNLOADING || now == Step.INSTALLING) return;
+        cancelNotice(c);
+        File apk = file(c);
+        try {
+            if (apk == null) throw new IOException("There is no storage space for the update.");
+            if (apk.isFile() && prefs(c).getString("sha256", "").equals(sha256(apk))) {
+                install(c, apk); // downloaded before, for example when the confirmation was cancelled
+                return;
+            }
+            File[] old = apk.getParentFile().listFiles();
+            if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            long id = c.getSystemService(DownloadManager.class).enqueue(
+                new DownloadManager.Request(Uri.parse(prefs(c).getString("apkUrl", "")))
+                    .setTitle("Tended " + newVersion(c))
+                    .setDescription("App update")
+                    .setMimeType("application/vnd.android.package-archive")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                    .setDestinationInExternalFilesDir(c, "updates", apk.getName()));
+            prefs(c).edit().putLong("downloadId", id).commit();
+            set(c, Step.DOWNLOADING, "Downloading version " + newVersion(c) + ". You can close Tended.");
+        } catch (IOException | RuntimeException e) {
+            set(c, Step.FAILED, "The download couldn't start. " + (e instanceof IOException ? e.getMessage() : "Check that Android's Downloads app is turned on."));
+        }
+    }
+
+    public static synchronized void cancel(Context c) {
+        if (step(c) != Step.DOWNLOADING) return;
+        c.getSystemService(DownloadManager.class).remove(prefs(c).getLong("downloadId", -1));
+        set(c, Step.AVAILABLE, "Version " + newVersion(c) + " is available.");
+    }
+
+    /** How much is downloaded, from 0 to 100, or -1 when Android doesn't know yet. */
+    public static int percent(Context c) {
+        try (Cursor q = query(c)) {
+            if (q == null || !q.moveToFirst()) return -1;
+            long all = q.getLong(q.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+            long done = q.getLong(q.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+            return all > 0 ? (int) (done * 100 / all) : -1;
+        }
+    }
+
+    private static Cursor query(Context c) {
+        return c.getSystemService(DownloadManager.class)
+            .query(new DownloadManager.Query().setFilterById(prefs(c).getLong("downloadId", -1)));
+    }
+
+    private static File file(Context c) {
+        File dir = c.getExternalFilesDir("updates");
+        return dir == null ? null : new File(dir, "Tended-" + prefs(c).getInt("versionCode", 0) + ".apk");
+    }
+
+    // ---- 3. Install ----
+
+    /** Goes on with a download that ended. Call off the main thread. */
+    public static synchronized void downloaded(Context c) {
+        if (step(c) != Step.DOWNLOADING) return;
+        try (Cursor q = query(c)) {
+            if (q == null || !q.moveToFirst()) {
+                set(c, Step.AVAILABLE, "The download was stopped.");
+                return;
+            }
+            int status = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+            if (status == DownloadManager.STATUS_FAILED) {
+                int reason = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                fail(c, reason == DownloadManager.ERROR_INSUFFICIENT_SPACE ? "There isn't enough free space on this phone." : "The download didn't finish. Check your internet connection.");
+                return;
+            }
+            if (status != DownloadManager.STATUS_SUCCESSFUL) return; // still going, or waiting for a connection
+        }
+        File apk = file(c);
+        try {
+            if (apk == null || !apk.isFile() || !prefs(c).getString("sha256", "").equals(sha256(apk))) {
+                if (apk != null) //noinspection ResultOfMethodCallIgnored
+                    apk.delete();
+                throw new IOException("The download was damaged. Please try again.");
+            }
+            install(c, apk);
+        } catch (IOException | RuntimeException e) {
+            fail(c, e.getMessage() == null ? "The update couldn't be installed." : e.getMessage());
+        }
     }
 
     /**
-     * Checks for a newer release and, when {@code manual} or auto-update is on, downloads and
-     * installs it. Call off the main thread.
+     * Catches up with what happened while nobody was looking: a finished download, an update that is
+     * already installed, or an installation Android never reported on. Call off the main thread.
      */
-    public static synchronized Result checkAndInstall(Context c, boolean manual, Listener l) {
-        Info info;
-        try {
-            setStatus(c, "Checking for updates…", l);
-            info = fetchLatest(c);
-            TendedPrefs.updates(c).edit().putLong("lastCheck", System.currentTimeMillis()).apply();
-        } catch (IOException | JSONException e) {
-            setStatus(c, "Couldn't check for updates. Check your internet connection.", l);
-            return Result.FAILED;
-        }
-        if (info.versionCode <= installedVersionCode(c)) {
-            setStatus(c, "Tended is up to date (version " + installedVersionName(c) + ").", l);
-            return Result.UP_TO_DATE;
-        }
-        if (!manual && !autoUpdate(c)) {
-            setStatus(c, "Version " + info.versionName + " is available.", l);
-            notifyUser(c, "Tended " + info.versionName + " is available", "Tap to update", settingsIntent(c));
-            return Result.AVAILABLE;
-        }
-        if (!canInstall(c)) {
-            setStatus(c, "Version " + info.versionName + " is ready. Allow Tended to install updates to continue.", l);
-            if (!manual) notifyUser(c, "Tended " + info.versionName + " is ready", "Allow updates to install it", settingsIntent(c));
-            return Result.NEEDS_INSTALL_PERMISSION;
-        }
-        try {
-            File apk = download(c, info, l);
-            setStatus(c, "Installing version " + info.versionName + "…", l);
-            install(c, apk);
-            return Result.INSTALLING;
-        } catch (IOException e) {
-            setStatus(c, "Update failed: " + e.getMessage(), l);
-            return Result.FAILED;
-        }
+    public static synchronized void resume(Context c) {
+        Step now = step(c);
+        if (now != Step.NONE && prefs(c).getInt("versionCode", 0) <= installedVersionCode(c)) set(c, Step.NONE, "Tended is up to date.");
+        else if (now == Step.DOWNLOADING) downloaded(c);
+        else if (now == Step.INSTALLING && System.currentTimeMillis() - prefs(c).getLong("stepAt", 0) > INSTALL_LIMIT_MS)
+            set(c, Step.FAILED, "Android didn't finish installing the update. Please try again.");
+    }
+
+    /** After Android replaced the app. Tells the person when they had started an update. */
+    public static synchronized void replaced(Context c) {
+        Step before = step(c);
+        set(c, Step.NONE, "Tended is up to date.");
+        File apk = file(c);
+        if (apk != null) //noinspection ResultOfMethodCallIgnored
+            apk.delete();
+        if (before == Step.INSTALLING || before == Step.CONFIRM)
+            notifyUser(c, "Tended was updated", "Version " + installedVersionName(c) + " is ready. Tap to open.",
+                PendingIntent.getActivity(c, 4, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+
+    /** Saves the problem, and says so if Tended isn't on the screen. */
+    static void fail(Context c, String why) {
+        set(c, Step.FAILED, why);
+        if (!AppVisibility.isForeground()) notifyUser(c, "Tended wasn't updated", why, settingsIntent(c));
     }
 
     static Info fetchLatest(Context c) throws IOException, JSONException {
@@ -163,64 +306,26 @@ public final class UpdateManager {
             i.versionName = o.optString("versionName", String.valueOf(i.versionCode));
             i.apkUrl = o.getString("apkUrl");
             i.sha256 = o.getString("sha256").toLowerCase();
-            i.notes = o.optString("notes", "");
             return i;
         } finally {
             conn.disconnect();
         }
     }
 
-    private static File download(Context c, Info info, Listener l) throws IOException {
-        File dir = new File(c.getCacheDir(), "updates");
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("No storage space");
-        File apk = new File(dir, "Tended-" + info.versionCode + ".apk");
-        if (apk.isFile() && info.sha256.equals(sha256(apk))) return apk;
-        File[] old = dir.listFiles();
-        if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
-            f.delete();
-
-        HttpURLConnection conn = open(info.apkUrl);
-        try {
-            if (conn.getResponseCode() != 200) throw new IOException("download HTTP " + conn.getResponseCode());
-            long total = conn.getContentLength();
-            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
-                byte[] buf = new byte[64 * 1024];
-                long done = 0;
-                int lastPct = -1;
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                    done += n;
-                    int pct = total > 0 ? (int) (done * 100 / total) : -1;
-                    if (pct != lastPct && pct % 10 == 0) {
-                        lastPct = pct;
-                        setStatus(c, "Downloading version " + info.versionName + "… " + pct + "%", l);
-                    }
-                }
-            }
-        } finally {
-            conn.disconnect();
-        }
-        if (!info.sha256.equals(sha256(apk))) {
-            //noinspection ResultOfMethodCallIgnored
-            apk.delete();
-            throw new IOException("the download was corrupted. Please try again.");
-        }
-        PackageInfo archive = c.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
-        if (archive == null || !c.getPackageName().equals(archive.packageName)) {
-            //noinspection ResultOfMethodCallIgnored
-            apk.delete();
-            throw new IOException("the download is not a Tended update.");
-        }
-        return apk;
-    }
-
     private static void install(Context c, File apk) throws IOException {
+        if (!sameKey(c, apk)) {
+            set(c, Step.REINSTALL, REINSTALL);
+            if (!AppVisibility.isForeground()) notifyUser(c, "Tended wasn't updated", REINSTALL, settingsIntent(c));
+            return;
+        }
+        set(c, Step.INSTALLING, "Installing version " + newVersion(c) + ". Tended closes for a moment.");
         PackageInstaller installer = c.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(c.getPackageName());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) params.setInstallReason(PackageManager.INSTALL_REASON_USER);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        // One that was never confirmed would only take up space.
+        for (PackageInstaller.SessionInfo old : installer.getMySessions()) installer.abandonSession(old.getSessionId());
         int sessionId = installer.createSession(params);
         try (PackageInstaller.Session session = installer.openSession(sessionId)) {
             try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("tended.apk", 0, apk.length())) {
@@ -232,6 +337,34 @@ public final class UpdateManager {
             Intent status = new Intent(c, UpdateStatusReceiver.class).setAction(UpdateStatusReceiver.ACTION);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
             session.commit(PendingIntent.getBroadcast(c, sessionId, status, flags).getIntentSender());
+        }
+    }
+
+    /** Built without the release key, so a release can't replace it. */
+    @SuppressWarnings("deprecation")
+    static boolean isTestBuild(Context c) {
+        try {
+            Signature[] mine = c.getPackageManager().getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNATURES).signatures;
+            if (mine == null || mine.length == 0) return false;
+            X509Certificate cert = (X509Certificate) CertificateFactory.getInstance("X.509")
+                .generateCertificate(new ByteArrayInputStream(mine[0].toByteArray()));
+            return cert.getSubjectX500Principal().getName().contains("Android Debug");
+        } catch (PackageManager.NameNotFoundException | CertificateException e) {
+            return false;
+        }
+    }
+
+    /** Android only replaces an app with one signed by the same key. */
+    @SuppressWarnings("deprecation")
+    private static boolean sameKey(Context c, File apk) throws IOException {
+        PackageInfo next = c.getPackageManager().getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNATURES);
+        if (next == null || !c.getPackageName().equals(next.packageName)) throw new IOException("The download is not a Tended update.");
+        try {
+            Signature[] mine = c.getPackageManager().getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNATURES).signatures;
+            // Some phones don't read the key from a file. Android checks it again when installing.
+            return next.signatures == null || next.signatures.length == 0 || mine == null || Arrays.equals(next.signatures, mine);
+        } catch (PackageManager.NameNotFoundException e) {
+            return true;
         }
     }
 
@@ -253,9 +386,9 @@ public final class UpdateManager {
             .setColor(0xFF0B7A6E)
             .setContentTitle(title)
             .setContentText(text)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(tap)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
             .build();
         try {
             NotificationManagerCompat.from(c).notify(NOTIFY_ID, n);
@@ -263,6 +396,8 @@ public final class UpdateManager {
             // no notification permission
         }
     }
+
+    static void cancelNotice(Context c) { NotificationManagerCompat.from(c).cancel(NOTIFY_ID); }
 
     private static HttpURLConnection open(String url) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();

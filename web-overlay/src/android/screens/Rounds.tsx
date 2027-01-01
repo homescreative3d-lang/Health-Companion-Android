@@ -10,7 +10,7 @@ import { useNow } from "../../hooks/useNow";
 import { DAY_PARTS, fmtTime, part, today, type DayPart } from "../../lib/dates";
 import { doseWindow, opensAt } from "../../lib/doseWindow";
 import { err } from "../../lib/errors";
-import { allergiesIn, isDone } from "../facts";
+import { allergiesIn, isDone, useNews } from "../facts";
 import { Card, Choices, MedArt, Note, Row } from "../parts";
 import { PartIcon } from "./PartIcon";
 
@@ -58,9 +58,10 @@ export function Rounds({
       setError(err(e));
     }
   }, [org.id]);
+  const news = useNews();
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, news]);
 
   const record = async (d: Dose, action: "taken" | "undo" | { skip: string }) => {
     if (busy.includes(d.id)) return;

@@ -36,10 +36,13 @@ schedule and session to the native layer in `native/`, which:
   is unlocked (`LOCKED_BOOT_COMPLETED`).
 - **Rings with `AlarmManager.setAlarmClock`**, Android's most reliable alarm type (exact, fires in
   Doze, shows the next alarm on the lock screen). Clock and time-zone changes reschedule alarms.
-- **Shows a full-screen alarm over the lock screen** with an insistent sound on the alarm stream,
+- **Shows a full-screen alarm over the lock screen and over other apps** with an insistent sound on the alarm stream,
   plus **Taken / Snooze 5 min / Dismiss**. "Taken" records the dose through the API directly.
   Everything due at one moment rings as one alarm, and one tap answers it. Dismissing an early
   reminder also stops its repeats, but the dose still rings at its own time.
+  Over the lock screen and with the screen off this is Android's full-screen alarm. While another app is in
+  use Android shows only a banner, so the person allows "Display over other apps" once. Until then the
+  banner rings. The screen ignores touches for its first 0.8 seconds, so that typing can't record a dose.
 - **Sets 31 days of reminders at once**, worked out on the phone. They come with or without a connection,
   in alarm and in notification mode. Android allows 500 per app, so the nearest 400 are set and the rest
   follow. An ended session never removes them; only signing out does.
@@ -47,7 +50,7 @@ schedule and session to the native layer in `native/`, which:
   If reminders are about to run out it asks the person to open the app. After a restart it tells
   them which doses were missed while the phone was off.
 - **Checks phone settings that silence alarms** (notifications, alarm channel, exact alarms,
-  full-screen alarms, battery optimisation) and links straight to each fix. Signed-in users are
+  full-screen alarms, display over other apps, battery optimisation) and links straight to each fix. Signed-in users are
   reminded at most every 3 days while something needs fixing.
 
 Open **More → Settings → App updates & alarms** (or long-press the Tended icon) to review these
@@ -74,8 +77,14 @@ server change. Staff accounts made by a care home open the care home only.
 
 ## Data on the phone, offline and sync
 
-`web-overlay/src/android/device/` keeps a copy of the data on the phone. Online, the server answers.
-Offline, the phone does (`engine.ts` follows the same rules as the server) and changes wait in line.
+`web-overlay/src/android/device/` keeps a copy of everybody's data on the phone, fetched right after the
+first sign-in. Screens read from that copy, so they open at once, also when the server is slow or asleep
+(`engine.ts` follows the same rules as the server). The server is asked in the background, and the screens
+change when it knows something newer.
+
+Changes go to the server first. If it doesn't answer within 1.5 seconds, the phone applies them, keeps them
+in line and sends them in the background. Someone who records a dose that another person just gave is told
+not to give it again. An app update starts only when nothing is waiting, or after asking.
 
 - Each change has an id, so the server never counts one twice, and keeps the time the person tapped.
 - Two people record the same dose: the first stays, both are in the change history, and both are told.
@@ -91,9 +100,13 @@ of reminders instead of 31 days.
 Every change merged to `main` (in this repository or the web frontend) builds a signed APK and
 publishes a GitHub release `v1.0.<run>` with `Tended-<version>.apk` and `update.json`. The app:
 
-- checks `releases/latest/download/update.json` **every 6 hours** in the background and installs
-  new versions automatically (can be switched off), and
-- has a **Check for updates** button in **More → Settings → App updates & alarms**.
+- checks `releases/latest/download/update.json` **every 6 hours** and asks whether to download and
+  install a new version (people can choose **Update without asking**), and
+- has a **Check for updates** button in **More → Settings → App updates & alarms**, which shows the
+  progress and any problem Android reports.
+
+Android's DownloadManager does the download, so it carries on with Tended closed. When it ends, the app
+verifies the file and hands it to Android, also with Tended closed.
 
 Downloads are verified against the SHA-256 in `update.json` and installed with Android's
 PackageInstaller. Android asks the user to allow "Install unknown apps" for Tended and to confirm

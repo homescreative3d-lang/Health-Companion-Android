@@ -2,6 +2,7 @@ package app.tended.care;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -22,6 +23,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import app.tended.care.alarms.AlarmScheduler;
 import app.tended.care.alarms.AlarmStore;
+import app.tended.care.update.UpdateManager;
 import com.getcapacitor.BridgeActivity;
 
 /** Native host for the complete Tended web experience. */
@@ -108,7 +110,7 @@ public class MainActivity extends BridgeActivity {
         super.onResume();
         AppVisibility.resumed();
         requestNotificationPermissionOnce();
-        maybePromptAlarmSetup();
+        if (!maybePromptAlarmSetup()) maybeAskToUpdate();
     }
 
     @Override
@@ -130,21 +132,45 @@ public class MainActivity extends BridgeActivity {
      * Once the user is signed in with alarms on, point out phone settings that would stop
      * alarms ringing (at most every few days, never on top of another dialog).
      */
-    private void maybePromptAlarmSetup() {
-        if (!TendedPrefs.isSignedIn(this) || "notification".equals(AlarmStore.alertMode(this))) return;
-        if (AlarmStore.all(this).isEmpty()) return;
+    private boolean maybePromptAlarmSetup() {
+        if (!TendedPrefs.isSignedIn(this) || "notification".equals(AlarmStore.alertMode(this))) return false;
+        if (AlarmStore.all(this).isEmpty()) return false;
         SharedPreferences ui = TendedPrefs.ui(this);
-        if (System.currentTimeMillis() - ui.getLong("alarmPromptAt", 0) < REMIND_AGAIN_MS) return;
+        if (System.currentTimeMillis() - ui.getLong("alarmPromptAt", 0) < REMIND_AGAIN_MS) return false;
         int problems = Reliability.problems(this);
-        if (problems == 0) return;
+        if (problems == 0) return false;
         ui.edit().putLong("alarmPromptAt", System.currentTimeMillis()).apply();
         new AlertDialog.Builder(this)
             .setTitle("Make sure alarms always ring")
             .setMessage(problems == 1
-                ? "One phone setting may stop medicine alarms from ringing on time. It takes a few seconds to fix."
-                : problems + " phone settings may stop medicine alarms from ringing on time. They take a few seconds to fix.")
+                ? "One phone setting may stop medicine alarms from ringing on time or opening over other apps. It takes a few seconds to fix."
+                : problems + " phone settings may stop medicine alarms from ringing on time or opening over other apps. They take a few seconds to fix.")
             .setPositiveButton("Review", (d, w) -> startActivity(new Intent(this, AppSettingsActivity.class)))
             .setNegativeButton("Later", null)
             .show();
+        return true;
+    }
+
+    /** Offers a newer version, once a day at most. Nothing is downloaded before the person says yes. */
+    private void maybeAskToUpdate() {
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            UpdateManager.resume(app);
+            // Some phones stop the background check, so it is made up for here.
+            if (System.currentTimeMillis() - UpdateManager.lastCheck(app) > UpdateManager.CHECK_INTERVAL_MS) UpdateManager.check(app);
+            if (UpdateManager.shouldAsk(app)) runOnUiThread(() -> {
+                if (isFinishing() || !AppVisibility.isForeground()) return;
+                UpdateManager.asked(app);
+                new AlertDialog.Builder(this)
+                    .setTitle("Update Tended?")
+                    .setMessage("Version " + UpdateManager.newVersion(app) + " is available. It downloads in the background, also when you close Tended.")
+                    .setPositiveButton("Download and install", (d, w) -> {
+                        AppSettingsActivity.agreed = true; // shows the progress, and Android's own question if there is one
+                        startActivity(new Intent(this, AppSettingsActivity.class));
+                    })
+                    .setNegativeButton("Later", null)
+                    .show();
+            });
+        }, "tended-update-offer").start();
     }
 }

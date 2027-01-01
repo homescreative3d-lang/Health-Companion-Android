@@ -21,7 +21,7 @@ import { err } from "../../lib/errors";
 import { MedicineHistoryDialog } from "../../screens/modals/MedicineHistoryDialog";
 import { PauseDialog } from "../../screens/modals/PauseDialog";
 import { RefillDialog, RefillHistoryDialog } from "../../screens/modals/RefillDialogs";
-import { dayMonth, historyText, howOften, loadHistory, stockOf, timesOf } from "../facts";
+import { dayMonth, historyText, howOften, loadHistory, stockOf, timesOf, useNews } from "../facts";
 import { Card, MedicinePicture, Note, Page, Row, Tile, openMedicineId } from "../parts";
 
 /** One medicine: what is left, when it is taken, and everything that can be changed. */
@@ -169,11 +169,12 @@ export function Medicine({ onReschedule }: { onReschedule: (m: Med) => void }) {
 function Doses({ m, patientId, onClose }: { m: Med; patientId: string; onClose: () => void }) {
   const [rows, setRows] = useState<HistoryRow[] | null>(null);
   const [error, setError] = useState("");
+  const news = useNews();
   useEffect(() => {
     loadHistory(patientId, addDays(today(), -30), today(), m.name)
       .then((r) => setRows(r.filter((x) => x.medicineId === m.id && x.status !== "rescheduled")))
       .catch((e) => setError(err(e)));
-  }, [m.id, m.name, patientId]);
+  }, [m.id, m.name, patientId, news]);
   const count = (s: string) => rows?.filter((r) => r.status === s).length ?? 0;
   return (
     <Modal title={`${m.name}, last 30 days`} onClose={onClose}>

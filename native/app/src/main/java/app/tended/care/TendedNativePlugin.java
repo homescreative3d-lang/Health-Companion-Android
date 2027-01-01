@@ -26,6 +26,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 
 /**
  * Bridge between the Tended web app and Android: hands the alarm schedule and session to the
@@ -33,6 +34,28 @@ import java.io.IOException;
  */
 @CapacitorPlugin(name = "TendedNative")
 public class TendedNativePlugin extends Plugin {
+    /** The page that is open now, if any. */
+    private static WeakReference<TendedNativePlugin> open = new WeakReference<>(null);
+
+    @Override
+    public void load() {
+        open = new WeakReference<>(this);
+    }
+
+    /** Asks the open page to send what it recorded to the server. False when no page is open. */
+    static boolean syncNow() {
+        TendedNativePlugin p = open.get();
+        if (p == null || p.getBridge() == null) return false;
+        p.getBridge().executeOnMainThread(() -> p.getBridge().getWebView().evaluateJavascript("window.tendedSync && window.tendedSync()", null));
+        return true;
+    }
+
+    /** How many changes are only on this phone. */
+    @PluginMethod
+    public void setWaiting(PluginCall call) {
+        UpdateManager.setWaiting(getContext(), call.getInt("count", 0));
+        call.resolve();
+    }
 
     /** Saves the signed-in session so alarms can be refreshed while the app is closed. */
     @PluginMethod
@@ -229,7 +252,7 @@ public class TendedNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("versionName", UpdateManager.installedVersionName(c));
         ret.put("versionCode", UpdateManager.installedVersionCode(c));
-        ret.put("autoUpdate", UpdateManager.autoUpdate(c));
+        ret.put("updateStep", UpdateManager.step(c).name());
         ret.put("updateStatus", UpdateManager.lastStatus(c));
         ret.put("problems", Reliability.problems(c));
         JSONObject next = AlarmScheduler.next(c);
@@ -237,12 +260,13 @@ public class TendedNativePlugin extends Plugin {
         call.resolve(ret);
     }
 
-    /** Checks for (and installs) an update now. */
+    /** Looks for an update now. Downloads nothing. */
     @PluginMethod
     public void checkForUpdate(PluginCall call) {
         Context c = getContext().getApplicationContext();
         new Thread(() -> {
-            UpdateManager.Result r = UpdateManager.checkAndInstall(c, true, null);
+            UpdateManager.resume(c);
+            UpdateManager.Step r = UpdateManager.check(c);
             JSObject ret = new JSObject();
             ret.put("result", r.name());
             ret.put("message", UpdateManager.lastStatus(c));

@@ -18,8 +18,7 @@ import {
   readingsIn,
   stockOf,
   timesOf,
-  useRecords,
-} from "../facts";
+  useRecords, useNews } from "../facts";
 import { Card, Choices, Note, Page, Row, Switch } from "../parts";
 import { sharePdf, shareText } from "../share";
 
@@ -149,9 +148,10 @@ export function Report() {
   const { records } = useRecords(p.id, app.can("medical_history"));
   const from = addDays(today(), -days);
   const to = addDays(today(), -1);
+  const news = useNews();
+  useEffect(() => setRows(null), [p.id, from, to]);
   useEffect(() => {
     let live = true;
-    setRows(null);
     setError("");
     loadHistory(p.id, from, to)
       .then(
@@ -161,7 +161,7 @@ export function Report() {
     return () => {
       live = false;
     };
-  }, [p.id, from, to]);
+  }, [p.id, from, to, news]);
 
   const ids = [...new Set((rows || []).map((r) => r.medicineId))];
   const meds = ids.map((id) => {

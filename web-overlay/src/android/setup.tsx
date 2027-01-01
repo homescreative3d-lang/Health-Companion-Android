@@ -6,6 +6,8 @@ import { AndroidUi } from "./AndroidUi";
 import { applyLook, applySettings } from "./look";
 import { setUpAlarms } from "./device/alarms";
 import { setUpBack } from "./back";
+import { phone } from "./device/phone";
+import { isAndroidApp, TendedNative } from "../native/tendedNative";
 import { setUpDownloads } from "./share";
 import { setUpSheets } from "./sheets";
 
@@ -25,6 +27,17 @@ markScreen();
 
 setUpSheets();
 setUpBack();
+
+// An app update first waits until everything recorded here is on the server (AppSettingsActivity.java).
+(window as unknown as { tendedSync: () => void }).tendedSync = () => void phone.exchange(true).catch(() => {});
+let told = -1;
+const tellWaiting = () => {
+  const n = phone.state().waiting;
+  if (n === told || !isAndroidApp()) return;
+  told = n;
+  void TendedNative.setWaiting({ count: n }).catch(() => {});
+};
+phone.watch(tellWaiting);
 const host = document.createElement("div");
 document.body.append(host);
 createRoot(host).render(<AndroidUi />);

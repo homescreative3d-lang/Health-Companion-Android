@@ -32,12 +32,15 @@ public final class Reliability {
         }
     }
 
+    static final String OVER_APPS = "overApps";
+
     private Reliability() {}
 
     public static List<Check> checks(Context c) {
         String pkg = c.getPackageName();
         Uri pkgUri = Uri.parse("package:" + pkg);
         List<Check> out = new ArrayList<>();
+        boolean quiet = "notification".equals(AlarmStore.alertMode(c));
 
         Intent notif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
@@ -47,7 +50,6 @@ public final class Reliability {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = c.getSystemService(NotificationManager.class);
-            boolean quiet = "notification".equals(AlarmStore.alertMode(c));
             NotificationChannel ch = nm.getNotificationChannel(quiet ? AlarmScheduler.reminderChannel(c) : AlarmScheduler.alarmChannel(c));
             boolean on = ch == null || ch.getImportance() >= NotificationManager.IMPORTANCE_HIGH;
             out.add(new Check("channel", "Reminder sound on",
@@ -68,6 +70,12 @@ public final class Reliability {
             out.add(new Check("fullscreen", "Full-screen alarms allowed",
                 "Shows the alarm over the lock screen.", nm.canUseFullScreenIntent(),
                 new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkgUri)));
+        }
+
+        if (!quiet && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            out.add(new Check(OVER_APPS, "Alarm opens over other apps",
+                "Shows the alarm while you use another app. Choose Tended in the list, then turn it on.",
+                AlarmScheduler.canOpenOverApps(c), new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri)));
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
