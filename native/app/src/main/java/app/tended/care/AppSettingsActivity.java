@@ -1,12 +1,15 @@
 package app.tended.care;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.format.DateUtils;
 import android.util.TypedValue;
@@ -15,9 +18,11 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 import app.tended.care.alarms.AlarmScheduler;
 import app.tended.care.update.UpdateManager;
 import java.text.DateFormat;
@@ -32,10 +37,16 @@ public class AppSettingsActivity extends Activity {
     private static final int INK = 0xFF0F2A33;
     private static final int MUTED = 0xFF5A6F78;
     private static final int PRIMARY = 0xFF0B7A6E;
+    private static final String DOWNLOAD_PAGE = "https://github.com/homescreative3d-lang/health-companion-android/releases/latest";
     private LinearLayout content;
-    private TextView updateStatus;
-    private Button checkButton;
-    private boolean checking;
+    /** The person already said yes to the update, on another screen of Tended. */
+    static boolean agreed;
+    private LinearLayout updates;
+    private volatile boolean checking;
+    /** Said yes, but Android must first be told that Tended may install updates. */
+    private boolean startWhenAllowed;
+    private final Handler clock = new Handler(Looper.getMainLooper());
+    private String drawn = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -45,7 +56,7 @@ public class AppSettingsActivity extends Activity {
         scroll.setBackgroundColor(0xFFF6F8FB);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(16), dp(20), dp(32));
+        content.setPadding(dp(16), 0, dp(16), dp(32));
         scroll.addView(content);
         setContentView(scroll);
         getWindow().setStatusBarColor(0xFFF6F8FB);
@@ -58,30 +69,37 @@ public class AppSettingsActivity extends Activity {
         super.onResume();
         AppVisibility.resumed();
         render();
+        if (agreed) startWhenAllowed = true;
+        agreed = false;
+        if (startWhenAllowed && UpdateManager.canInstall(this)) startUpdate();
+        else if (startWhenAllowed && !askedToAllow) allowInstalls();
+        follow();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         AppVisibility.paused();
+        clock.removeCallbacksAndMessages(null);
     }
 
     private void render() {
         content.removeAllViews();
 
+        // Same bar as on every other screen: a 44 dp button with the arrow in its middle, then the title.
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView back = text("←", 24, INK, false);
-        back.setPadding(0, 0, dp(16), 0);
+        header.setMinimumHeight(dp(56));
+        ImageView back = new ImageView(this);
+        back.setImageResource(R.drawable.tended_back);
+        back.setScaleType(ImageView.ScaleType.CENTER);
         back.setContentDescription("Back");
         back.setOnClickListener(v -> finish());
-        header.addView(back);
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(getApplicationInfo().icon);
-        header.addView(logo, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        TextView title = text("App updates & alarms", 22, INK, true);
-        title.setPadding(dp(12), 0, 0, 0);
-        header.addView(title);
+        LinearLayout.LayoutParams backSize = new LinearLayout.LayoutParams(dp(44), dp(44));
+        backSize.leftMargin = -dp(10);
+        backSize.rightMargin = dp(4);
+        header.addView(back, backSize);
+        header.addView(text("App updates & alarms", 17, INK, true));
         content.addView(header);
 
         // ---- Alarm reliability ----
@@ -123,55 +141,136 @@ public class AppSettingsActivity extends Activity {
 
         // ---- Updates ----
         section("App updates");
-        LinearLayout up = card();
+        updates = card();
+        content.addView(updates);
+        drawn = "";
+        renderUpdates();
+    }
+
+    /** Draws the update card again when something changed, such as the download or Android's answer. */
+    private void renderUpdates() {
+        UpdateManager.Step step = UpdateManager.step(this);
+        String status = UpdateManager.lastStatus(this);
+        int percent = step == UpdateManager.Step.DOWNLOADING ? UpdateManager.percent(this) : 0;
+        String now = step + status + percent + checking + UpdateManager.lastCheck(this);
+        if (now.equals(drawn)) return;
+        drawn = now;
+        LinearLayout up = updates;
+        up.removeAllViews();
+
         up.addView(text("Version " + UpdateManager.installedVersionName(this), 16, INK, true));
         long last = UpdateManager.lastCheck(this);
         up.addView(text(last == 0 ? "Not checked yet" : "Last checked " + DateUtils.getRelativeTimeSpanString(last), 13, MUTED, false));
+        if (!status.isEmpty()) {
+            boolean problem = step == UpdateManager.Step.FAILED || step == UpdateManager.Step.REINSTALL;
+            TextView line = text(status, 15, problem ? 0xFFB4403A : INK, false);
+            line.setPadding(0, dp(12), 0, 0);
+            up.addView(line);
+        }
+
+        switch (step) {
+            case AVAILABLE:
+                up.addView(button("Download and install", true, v -> askToStart()));
+                break;
+            case DOWNLOADING:
+                ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                bar.setIndeterminate(percent < 0);
+                bar.setProgress(percent);
+                LinearLayout.LayoutParams wide = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(20));
+                wide.topMargin = dp(8);
+                up.addView(bar, wide);
+                if (percent >= 0) up.addView(text(percent + "%", 13, MUTED, false));
+                up.addView(button("Cancel", false, v -> inBackground(() -> UpdateManager.cancel(getApplicationContext()))));
+                break;
+            case INSTALLING:
+                break;
+            case CONFIRM:
+                up.addView(button("Install now", true, v -> startUpdate()));
+                break;
+            case FAILED:
+                up.addView(button("Try again", true, v -> startUpdate()));
+                break;
+            case REINSTALL:
+                up.addView(button("Open the download page", true, v -> open(new Intent(Intent.ACTION_VIEW, Uri.parse(DOWNLOAD_PAGE)))));
+                break;
+            default:
+                break;
+        }
+        if (step != UpdateManager.Step.DOWNLOADING && step != UpdateManager.Step.INSTALLING) {
+            Button check = button(checking ? "Checking…" : "Check for updates", step == UpdateManager.Step.NONE, v -> checkNow());
+            check.setEnabled(!checking);
+            up.addView(check);
+        }
 
         LinearLayout autoRow = new LinearLayout(this);
         autoRow.setGravity(Gravity.CENTER_VERTICAL);
-        autoRow.setPadding(0, dp(12), 0, dp(4));
+        autoRow.setPadding(0, dp(16), 0, 0);
         LinearLayout autoText = new LinearLayout(this);
         autoText.setOrientation(LinearLayout.VERTICAL);
-        autoText.addView(text("Update automatically", 15, INK, true));
-        autoText.addView(text("Checks every 6 hours and installs new versions", 13, MUTED, false));
+        autoText.addView(text("Update without asking", 15, INK, true));
+        autoText.addView(text("Otherwise Tended asks before it downloads a new version", 13, MUTED, false));
         autoRow.addView(autoText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         Switch auto = new Switch(this);
-        auto.setChecked(UpdateManager.autoUpdate(this));
-        auto.setContentDescription("Update automatically");
-        auto.setOnCheckedChangeListener((b, on) -> UpdateManager.setAutoUpdate(this, on));
+        auto.setChecked(UpdateManager.withoutAsking(this));
+        auto.setContentDescription("Update without asking");
+        auto.setOnCheckedChangeListener((b, on) -> UpdateManager.setWithoutAsking(this, on));
         autoRow.addView(auto);
         up.addView(autoRow);
+    }
 
-        updateStatus = text(UpdateManager.lastStatus(this), 14, MUTED, false);
-        updateStatus.setPadding(0, dp(8), 0, 0);
-        up.addView(updateStatus);
-        if (!UpdateManager.canInstall(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            up.addView(text("To install updates, allow Tended to \"Install unknown apps\" (one time).", 13, 0xFF8A5A0B, false));
-            up.addView(button("Allow installing updates", false, v -> open(
-                new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())))));
-        }
-        checkButton = button(checking ? "Checking…" : "Check for updates", true, v -> checkNow());
-        checkButton.setEnabled(!checking);
-        up.addView(checkButton);
-        content.addView(up);
+    /** Keeps the card true while the screen is open. */
+    private void follow() {
+        inBackground(() -> UpdateManager.resume(getApplicationContext()));
+        clock.postDelayed(this::follow, 1000);
+    }
+
+    /** Runs update work off the main thread, then shows the result. */
+    private void inBackground(Runnable work) {
+        new Thread(() -> {
+            work.run();
+            runOnUiThread(() -> {
+                if (!isFinishing()) renderUpdates();
+            });
+        }, "tended-update-screen").start();
     }
 
     private void checkNow() {
         if (checking) return;
         checking = true;
-        checkButton.setEnabled(false);
-        checkButton.setText("Checking…");
-        new Thread(() -> {
-            UpdateManager.Result r = UpdateManager.checkAndInstall(getApplicationContext(), true,
-                msg -> runOnUiThread(() -> { if (updateStatus != null) updateStatus.setText(msg); }));
-            runOnUiThread(() -> {
-                checking = false;
-                if (!isFinishing()) render();
-                if (r == UpdateManager.Result.NEEDS_INSTALL_PERMISSION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                    open(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
-            });
-        }, "tended-update-check").start();
+        renderUpdates();
+        inBackground(() -> {
+            UpdateManager.Step found = UpdateManager.check(getApplicationContext());
+            checking = false;
+            if (found == UpdateManager.Step.AVAILABLE) runOnUiThread(this::askToStart);
+        });
+    }
+
+    private void askToStart() {
+        if (isFinishing()) return;
+        UpdateManager.asked(this);
+        new AlertDialog.Builder(this)
+            .setTitle("Update Tended?")
+            .setMessage("Version " + UpdateManager.newVersion(this) + " is available. It downloads in the background, also when you close Tended.")
+            .setPositiveButton("Download and install", (d, w) -> startUpdate())
+            .setNegativeButton("Later", null)
+            .show();
+    }
+
+    private void startUpdate() {
+        startWhenAllowed = false;
+        if (UpdateManager.canInstall(this)) inBackground(() -> UpdateManager.start(getApplicationContext()));
+        else allowInstalls();
+    }
+
+    private boolean askedToAllow;
+
+    /** Android's own switch, needed once. The update starts when the person comes back. */
+    private void allowInstalls() {
+        startWhenAllowed = true;
+        askedToAllow = true;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        Toast.makeText(this, "Allow Tended to install updates, then come back", Toast.LENGTH_LONG).show();
+        open(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
     }
 
     private View checkRow(Reliability.Check ch) {
@@ -202,8 +301,7 @@ public class AppSettingsActivity extends Activity {
     }
 
     private void section(String s) {
-        TextView t = text(s.toUpperCase(), 12, MUTED, true);
-        t.setLetterSpacing(0.08f);
+        TextView t = text(s, 15, INK, true);
         t.setPadding(dp(4), dp(24), 0, dp(8));
         content.addView(t);
     }

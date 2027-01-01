@@ -14,7 +14,7 @@ import app.tended.care.update.UpdateManager;
  * Background work that runs even when Tended is closed:
  * - every hour: register the next alarms with Android, and refresh today's and tomorrow's from the
  *   server when there is a connection;
- * - every 6 hours: check for an app update and install it when auto-update is on.
+ * - every 6 hours: check for an app update, and ask whether to install it.
  */
 public class TendedJobService extends JobService {
     static final int JOB_SYNC = 41_001;

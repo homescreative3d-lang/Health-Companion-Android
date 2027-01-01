@@ -91,9 +91,13 @@ of reminders instead of 31 days.
 Every change merged to `main` (in this repository or the web frontend) builds a signed APK and
 publishes a GitHub release `v1.0.<run>` with `Tended-<version>.apk` and `update.json`. The app:
 
-- checks `releases/latest/download/update.json` **every 6 hours** in the background and installs
-  new versions automatically (can be switched off), and
-- has a **Check for updates** button in **More → Settings → App updates & alarms**.
+- checks `releases/latest/download/update.json` **every 6 hours** and asks whether to download and
+  install a new version (people can choose **Update without asking**), and
+- has a **Check for updates** button in **More → Settings → App updates & alarms**, which shows the
+  progress and any problem Android reports.
+
+Android's DownloadManager does the download, so it carries on with Tended closed. When it ends, the app
+verifies the file and hands it to Android, also with Tended closed.
 
 Downloads are verified against the SHA-256 in `update.json` and installed with Android's
 PackageInstaller. Android asks the user to allow "Install unknown apps" for Tended and to confirm

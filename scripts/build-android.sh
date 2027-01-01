@@ -159,6 +159,11 @@ if "TendedJobService" not in s:
             </intent-filter>
         </receiver>
         <receiver android:name=".update.UpdateStatusReceiver" android:exported="false" />
+        <receiver android:name=".update.DownloadReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".TendedJobService"
             android:exported="false"

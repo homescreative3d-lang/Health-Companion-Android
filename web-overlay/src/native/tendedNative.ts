@@ -59,7 +59,8 @@ export interface TendedNativePlugin {
   getStatus(): Promise<{
     versionName: string;
     versionCode: number;
-    autoUpdate: boolean;
+    /** NONE, AVAILABLE, DOWNLOADING, INSTALLING, CONFIRM, FAILED or REINSTALL. */
+    updateStep: string;
     updateStatus: string;
     problems: number;
     nextAlarmAt?: number;

@@ -229,7 +229,7 @@ public class TendedNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("versionName", UpdateManager.installedVersionName(c));
         ret.put("versionCode", UpdateManager.installedVersionCode(c));
-        ret.put("autoUpdate", UpdateManager.autoUpdate(c));
+        ret.put("updateStep", UpdateManager.step(c).name());
         ret.put("updateStatus", UpdateManager.lastStatus(c));
         ret.put("problems", Reliability.problems(c));
         JSONObject next = AlarmScheduler.next(c);
@@ -237,12 +237,13 @@ public class TendedNativePlugin extends Plugin {
         call.resolve(ret);
     }
 
-    /** Checks for (and installs) an update now. */
+    /** Looks for an update now. Downloads nothing. */
     @PluginMethod
     public void checkForUpdate(PluginCall call) {
         Context c = getContext().getApplicationContext();
         new Thread(() -> {
-            UpdateManager.Result r = UpdateManager.checkAndInstall(c, true, null);
+            UpdateManager.resume(c);
+            UpdateManager.Step r = UpdateManager.check(c);
             JSObject ret = new JSObject();
             ret.put("result", r.name());
             ret.put("message", UpdateManager.lastStatus(c));
