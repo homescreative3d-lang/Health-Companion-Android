@@ -13,10 +13,12 @@ import android.net.Uri;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import app.tended.care.AppVisibility;
 import app.tended.care.MainActivity;
 import app.tended.care.TendedPrefs;
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
@@ -43,10 +45,12 @@ public final class AlarmScheduler {
     /** Gentle reminders, for people who chose notifications instead of a ringing alarm. */
     private static final String CH_REMINDER = "tended_reminder";
     private static final int NOTE_OPEN_APP = 7_000_002;
+    /** One notification for everything that rings, so one tap answers it. */
+    private static final int NOTE_RINGING = 7_000_003;
     private static final long DAY = 24L * 60 * 60_000;
     private static final String CH_MISSED = "tended_missed";
     private static final String KEY_SCHEDULED = "scheduledIds";
-    private static final long RING_TIMEOUT_MS = 10 * 60_000;
+    static final long RING_TIMEOUT_MS = 10 * 60_000;
 
     private AlarmScheduler() {}
 
@@ -62,7 +66,8 @@ public final class AlarmScheduler {
             if (next.size() >= MAX_SCHEDULED) break;
             int id = a.optInt("id");
             long at = a.optLong("at");
-            if (at <= t || AlarmStore.isFired(c, id) || AlarmStore.isHandled(c, a.optString("doseId"))) continue;
+            // One that is only just due stays registered until it has rung.
+            if (at <= t - AlarmStore.LATE_MS || AlarmStore.isFired(c, id) || AlarmStore.isHandled(c, a.optString("doseId"))) continue;
             next.put(id, at);
         }
         // Old ones go first: Android throws if an app ever holds more than 500 at once.
@@ -166,10 +171,16 @@ public final class AlarmScheduler {
         return id;
     }
 
-    /** Reminds about one stored slot: a ringing alarm, or a notification for people who chose that. */
-    public static void remind(Context c, JSONObject a) {
-        if ("notification".equals(AlarmStore.alertMode(c)) && !"test".equals(a.optString("kind"))) notifyOnce(c, a);
-        else ring(c, a);
+    /** Reminds about these slots: one ringing alarm, or notifications for people who chose that. */
+    static void remind(Context c, List<JSONObject> due) {
+        boolean anyLoud = false;
+        for (JSONObject a : due) {
+            boolean loud = !"notification".equals(AlarmStore.alertMode(c)) || "test".equals(a.optString("kind"));
+            Ringing.add(c, a, loud);
+            if (!loud) notifyOnce(c, a);
+            anyLoud |= loud;
+        }
+        if (anyLoud) ring(c);
     }
 
     public static String reminderChannel(Context c) {
@@ -187,7 +198,6 @@ public final class AlarmScheduler {
 
     /** One notification for each dose: a later reminder replaces the earlier one and sounds again. */
     private static void notifyOnce(Context c, JSONObject a) {
-        int id = a.optInt("id");
         String doseId = a.optString("doseId");
         int shown = AlarmStore.slotId(doseId, 0);
         PendingIntent open = PendingIntent.getActivity(
@@ -203,8 +213,9 @@ public final class AlarmScheduler {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(open)
             .setAutoCancel(true);
-        if ("due".equals(a.optString("kind", "due"))) b.addAction(0, "Taken", action(c, AlarmActionReceiver.ACTION_TAKEN, id, doseId));
-        b.addAction(0, "Snooze 5 min", action(c, AlarmActionReceiver.ACTION_SNOOZE, id, doseId));
+        if ("due".equals(a.optString("kind", "due"))) b.addAction(0, "Taken", action(c, AlarmActionReceiver.ACTION_TAKEN, shown, doseId));
+        b.addAction(0, "Snooze 5 min", action(c, AlarmActionReceiver.ACTION_SNOOZE, shown, doseId));
+        b.addAction(0, "Dismiss", action(c, AlarmActionReceiver.ACTION_DISMISS, shown, doseId));
         try {
             NotificationManagerCompat.from(c).notify(shown, b.build());
         } catch (SecurityException ignored) {
@@ -239,62 +250,98 @@ public final class AlarmScheduler {
         }
     }
 
-    /** Shows the ringing alarm for one stored slot. */
-    private static void ring(Context c, JSONObject a) {
-        int id = a.optInt("id");
-        String doseId = a.optString("doseId");
-        String kind = a.optString("kind", "due");
-        String channel = alarmChannel(c);
+    /** Rings for everything that is due or coming up now, as one alarm. */
+    private static void ring(Context c) {
+        List<JSONObject> now = Ringing.loud(c);
+        if (now.isEmpty()) return;
+        StringBuilder doses = new StringBuilder();
+        boolean due = false;
+        for (JSONObject a : now) {
+            doses.append(doses.length() == 0 ? "" : ",").append(a.optString("doseId"));
+            due |= "due".equals(a.optString("kind", "due"));
+        }
 
         Intent screen = new Intent(c, AlarmActivity.class)
-            .putExtra(EXTRA_ID, id)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_USER_ACTION);
-        PendingIntent full = PendingIntent.getActivity(c, id, screen, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent full = PendingIntent.getActivity(c, NOTE_RINGING, screen, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
-        NotificationCompat.Builder b = new NotificationCompat.Builder(c, channel)
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, alarmChannel(c))
             .setSmallIcon(smallIcon(c))
             .setColor(0xFF0B7A6E)
-            .setContentTitle(a.optString("title", "Medicine reminder"))
-            .setContentText(a.optString("body", ""))
+            .setContentTitle(title(now))
+            .setContentText(body(now))
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(full)
             .setFullScreenIntent(full, true)
-            .setAutoCancel(true)
-            .setTimeoutAfter(RING_TIMEOUT_MS)
-            .setDeleteIntent(action(c, AlarmActionReceiver.ACTION_DISMISS, id, doseId));
+            .setTimeoutAfter(RING_TIMEOUT_MS);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             int raw = c.getResources().getIdentifier("tended_" + AlarmStore.tone(c), "raw", c.getPackageName());
             if (raw != 0) b.setSound(Uri.parse("android.resource://" + c.getPackageName() + "/" + raw), android.media.AudioManager.STREAM_ALARM);
             if (AlarmStore.vibrate(c)) b.setVibrate(new long[] {0, 600, 400, 600});
         }
-        if ("due".equals(kind)) b.addAction(0, "Taken", action(c, AlarmActionReceiver.ACTION_TAKEN, id, doseId));
-        if (!"test".equals(kind)) b.addAction(0, "Snooze 5 min", action(c, AlarmActionReceiver.ACTION_SNOOZE, id, doseId));
-        b.addAction(0, "Dismiss", action(c, AlarmActionReceiver.ACTION_DISMISS, id, doseId));
+        if (due) b.addAction(0, "Taken", action(c, AlarmActionReceiver.ACTION_TAKEN, NOTE_RINGING, doses.toString()));
+        b.addAction(0, "Snooze 5 min", action(c, AlarmActionReceiver.ACTION_SNOOZE, NOTE_RINGING, doses.toString()));
+        b.addAction(0, "Dismiss", action(c, AlarmActionReceiver.ACTION_DISMISS, NOTE_RINGING, doses.toString()));
 
         Notification n = b.build();
         n.flags |= Notification.FLAG_INSISTENT; // keep ringing until the user responds (or timeout)
         try {
-            NotificationManagerCompat.from(c).notify(id, n);
+            NotificationManagerCompat.from(c).notify(NOTE_RINGING, n);
         } catch (SecurityException ignored) {
             // notification permission revoked; Reliability screen tells the user
         }
+        // While Tended is on the screen Android shows only a small banner, so open the alarm itself.
+        if (AppVisibility.isForeground()) c.startActivity(screen);
     }
 
-    public static void stopRinging(Context c, int id) {
-        NotificationManagerCompat.from(c).cancel(id);
-        JSONObject a = AlarmStore.get(c, id);
-        if (a != null) NotificationManagerCompat.from(c).cancel(AlarmStore.slotId(a.optString("doseId"), 0));
+    /** "Metformin: take 1 tablet", or "3 medicines" when several ring together. */
+    static String title(List<JSONObject> now) {
+        return now.size() == 1 ? now.get(0).optString("title", "Medicine reminder") : "⏰ " + now.size() + " medicines";
     }
 
-    static PendingIntent action(Context c, String action, int id, String doseId) {
+    static String body(List<JSONObject> now) {
+        if (now.size() == 1) return now.get(0).optString("body", "");
+        StringBuilder sb = new StringBuilder();
+        for (JSONObject a : now) sb.append(sb.length() == 0 ? "" : ", ").append(a.optString("title").replace("⏰ ", "").replaceAll(": take .*", ""));
+        return sb.toString();
+    }
+
+    /** Takes these doses off the screen: they were answered here, in the app or on another phone. */
+    public static void stop(Context c, Collection<String> doses) {
+        if (Ringing.of(c, doses).isEmpty()) return;
+        boolean wasLoud = !Ringing.loud(c).isEmpty();
+        Ringing.remove(c, doses);
+        for (String d : doses) NotificationManagerCompat.from(c).cancel(AlarmStore.slotId(d, 0));
+        if (wasLoud) {
+            NotificationManagerCompat.from(c).cancel(NOTE_RINGING);
+            ring(c); // anything left
+        }
+        AlarmActivity.refresh();
+    }
+
+    /** These doses were taken or skipped in the app or on another phone. True if something was left to ring. */
+    public static boolean recorded(Context c, Collection<String> doses) {
+        stop(c, doses);
+        boolean removed = false;
+        for (String d : doses) removed |= !AlarmStore.removeDose(c, d).isEmpty(); // a snoozed one, too
+        return removed;
+    }
+
+    /** Silences everything, for example after signing out. */
+    public static void stopAll(Context c) {
+        Ringing.clear(c);
+        NotificationManagerCompat.from(c).cancel(NOTE_RINGING);
+        AlarmActivity.refresh();
+    }
+
+    static PendingIntent action(Context c, String action, int note, String doses) {
         Intent i = new Intent(c, AlarmActionReceiver.class)
             .setAction(action)
-            .setData(Uri.parse("tended://alarm/" + id + "/" + action))
-            .putExtra(EXTRA_ID, id)
-            .putExtra(AlarmActionReceiver.EXTRA_DOSE, doseId);
-        return PendingIntent.getBroadcast(c, id, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            .setData(Uri.parse("tended://alarm/" + note + "/" + action))
+            .putExtra(AlarmActionReceiver.EXTRA_DOSES, doses);
+        return PendingIntent.getBroadcast(c, note, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     public static int smallIcon(Context c) {

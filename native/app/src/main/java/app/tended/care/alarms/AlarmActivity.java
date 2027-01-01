@@ -2,6 +2,7 @@ package app.tended.care.alarms;
 
 import android.app.Activity;
 import android.app.KeyguardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -14,17 +15,20 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import app.tended.care.AppVisibility;
 import app.tended.care.MainActivity;
+import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONObject;
 
 /** Full-screen alarm shown over the lock screen while a medicine reminder rings. */
 public class AlarmActivity extends Activity {
-    private JSONObject alarm;
-    private int alarmId;
-    private TextView status;
+    /** The open alarm screen, if any, so that it follows what happens elsewhere. */
+    private static AlarmActivity open;
+    private List<JSONObject> now = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -36,13 +40,26 @@ public class AlarmActivity extends Activity {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
         }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        load(getIntent());
+        open = this;
+        load();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        load(intent);
+        load();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (open == this) open = null;
+        super.onDestroy();
+    }
+
+    /** Shows what still rings, and closes when nothing does. */
+    static void refresh() {
+        AlarmActivity a = open;
+        if (a != null) a.runOnUiThread(a::load);
     }
 
     @Override
@@ -57,18 +74,24 @@ public class AlarmActivity extends Activity {
         AppVisibility.paused();
     }
 
-    private void load(Intent intent) {
-        alarmId = intent.getIntExtra(AlarmScheduler.EXTRA_ID, 0);
-        alarm = AlarmStore.get(this, alarmId);
-        if (alarm == null) {
+    private void load() {
+        now = Ringing.loud(this);
+        if (now.isEmpty()) {
             finish();
             return;
         }
         setContentView(build());
+        // The sound ends by itself after a while, and then the screen does too.
+        getWindow().getDecorView().postDelayed(this::load, AlarmScheduler.RING_TIMEOUT_MS + 1000);
     }
 
     private View build() {
-        String kind = alarm.optString("kind", "due");
+        boolean due = false;
+        boolean test = false;
+        for (JSONObject a : now) {
+            due |= "due".equals(a.optString("kind", "due"));
+            test |= "test".equals(a.optString("kind"));
+        }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -81,54 +104,50 @@ public class AlarmActivity extends Activity {
         logo.setImageResource(getApplicationInfo().icon);
         root.addView(logo, new LinearLayout.LayoutParams(dp(72), dp(72)));
 
-        TextView label = text("test".equals(kind) ? "TEST ALARM" : "before".equals(kind) ? "COMING UP" : "MEDICINE DUE", 13, 0xFF0B7A6E, true);
-        label.setLetterSpacing(0.12f);
+        TextView label = text(test ? "Test alarm" : due ? "Time for a dose" : "Coming up", 15, 0xFF0B7A6E, true);
         label.setPadding(0, dp(28), 0, dp(8));
         root.addView(label);
 
-        TextView title = text(alarm.optString("title", "Medicine reminder").replace("⏰ ", ""), 28, 0xFF0F2A33, true);
-        root.addView(title);
-        TextView body = text(alarm.optString("body", ""), 17, 0xFF5A6F78, false);
-        body.setPadding(0, dp(10), 0, 0);
-        root.addView(body);
+        // Usually one medicine; several at the same time are listed and answered together.
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (JSONObject a : now) {
+            TextView title = text(a.optString("title", "Medicine reminder").replace("⏰ ", ""), now.size() > 1 ? 22 : 28, 0xFF0F2A33, true);
+            title.setPadding(0, dp(now.size() > 1 ? 14 : 0), 0, 0);
+            list.addView(title);
+            TextView body = text(a.optString("body", ""), 17, 0xFF5A6F78, false);
+            body.setPadding(0, dp(4), 0, 0);
+            list.addView(body);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        View spacer = new View(this);
-        root.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
-
-        status = text("", 15, 0xFF2C4650, false);
-        status.setPadding(0, 0, 0, dp(12));
-        root.addView(status);
-
-        if ("due".equals(kind)) root.addView(button("Taken", 0xFF0B7A6E, 0xFFFFFFFF, v -> taken()), buttonParams());
-        if (!"test".equals(kind)) root.addView(button("Snooze 5 min", 0xFFE0F2EE, 0xFF075E55, v -> {
-            AlarmScheduler.stopRinging(this, alarmId);
-            DoseActions.snooze(this, alarm);
+        if (due) root.addView(button(now.size() > 1 ? "All taken" : "Taken", 0xFF0B7A6E, 0xFFFFFFFF, v -> taken()), buttonParams());
+        root.addView(button("Snooze 5 min", 0xFFE0F2EE, 0xFF075E55, v -> {
+            DoseActions.snooze(this, now);
             Toast.makeText(this, "Snoozed for 5 minutes", Toast.LENGTH_SHORT).show();
             finish();
         }), buttonParams());
-        root.addView(button("Open Tended", 0xFFFFFFFF, 0xFF0F2A33, v -> {
-            AlarmScheduler.stopRinging(this, alarmId);
-            openApp();
-        }), buttonParams());
-        root.addView(button("Dismiss", 0x00000000, 0xFF5A6F78, v -> {
-            AlarmScheduler.stopRinging(this, alarmId);
+        root.addView(button("Dismiss", 0xFFFFFFFF, 0xFF0F2A33, v -> {
+            DoseActions.dismiss(this, now);
             finish();
+        }), buttonParams());
+        root.addView(button("Open Tended", 0x00000000, 0xFF5A6F78, v -> {
+            DoseActions.dismiss(this, now);
+            openApp();
         }), buttonParams());
         return root;
     }
 
     private void taken() {
-        AlarmScheduler.stopRinging(this, alarmId);
-        status.setText("Recording…");
-        DoseActions.markTaken(this, alarm.optString("doseId"), (ok, message) -> {
-            if (isFinishing()) return;
-            if (ok) {
-                Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
-                finish();
-            } else {
-                status.setText(message);
-            }
+        Context app = getApplicationContext();
+        // The screen closes at once; if a dose can't be recorded, a notification says so.
+        DoseActions.markTaken(app, now, (ok, message) -> {
+            if (ok) Toast.makeText(app, message, Toast.LENGTH_LONG).show();
+            else AlarmActionReceiver.notifyFailure(app, AlarmStore.slotId(message, 1), message);
         });
+        finish();
     }
 
     private void openApp() {

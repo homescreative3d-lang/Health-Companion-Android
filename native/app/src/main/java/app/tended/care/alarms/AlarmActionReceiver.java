@@ -11,35 +11,41 @@ import android.widget.Toast;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import app.tended.care.MainActivity;
+import java.util.Arrays;
+import java.util.List;
+import org.json.JSONObject;
 
 /** Handles the Taken / Snooze / Dismiss buttons on a ringing alarm notification. */
 public class AlarmActionReceiver extends BroadcastReceiver {
     public static final String ACTION_TAKEN = "app.tended.care.action.ALARM_TAKEN";
     public static final String ACTION_SNOOZE = "app.tended.care.action.ALARM_SNOOZE";
     public static final String ACTION_DISMISS = "app.tended.care.action.ALARM_DISMISS";
-    public static final String EXTRA_DOSE = "doseId";
+    public static final String EXTRA_DOSES = "doses";
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        int id = intent.getIntExtra(AlarmScheduler.EXTRA_ID, 0);
-        String doseId = intent.getStringExtra(EXTRA_DOSE);
+        String doses = intent.getStringExtra(EXTRA_DOSES);
+        if (doses == null) return;
+        List<String> ids = Arrays.asList(doses.split(","));
+        List<JSONObject> shown = Ringing.of(context, ids);
         String action = intent.getAction();
-        AlarmScheduler.stopRinging(context, id);
         if (ACTION_SNOOZE.equals(action)) {
-            DoseActions.snooze(context, AlarmStore.get(context, id));
+            DoseActions.snooze(context, shown);
             Toast.makeText(context, "Snoozed for 5 minutes", Toast.LENGTH_SHORT).show();
-        } else if (ACTION_TAKEN.equals(action) && doseId != null) {
+        } else if (ACTION_DISMISS.equals(action)) {
+            DoseActions.dismiss(context, shown);
+        } else if (ACTION_TAKEN.equals(action)) {
             PendingResult pending = goAsync();
-            DoseActions.markTaken(context, doseId, (ok, message) -> {
+            DoseActions.markTaken(context, shown, (ok, message) -> {
                 if (ok) Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
-                else notifyFailure(context, id, message);
+                else notifyFailure(context, AlarmStore.slotId(doses, 1), message);
                 pending.finish();
             });
         }
     }
 
     /** Android blocks opening screens from a notification button, so failures become a tappable notification. */
-    private static void notifyFailure(Context c, int id, String message) {
+    static void notifyFailure(Context c, int id, String message) {
         String ch = "tended_actions";
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager nm = c.getSystemService(NotificationManager.class);

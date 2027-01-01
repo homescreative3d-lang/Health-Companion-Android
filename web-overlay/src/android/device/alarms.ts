@@ -81,6 +81,8 @@ async function refresh(force: boolean) {
   const until = all.length > MOST ? alarms[MOST - 1].at : Date.now() + (days - 1) * 86_400_000;
   const order = {
     alarms,
+    // Recorded here or on another phone: whatever rings for them stops.
+    recorded: plan.doses.filter((d) => DONE.includes(d.status) && (d.date ?? "") <= plan.today).map((d) => d.id),
     dates: Array.from({ length: days + (own ? 2 : 1) }, (_, i) => addDays(plan.today, i - 1)),
     tone: TONES.includes(prefs.tone) ? prefs.tone : "chime",
     vibrate: prefs.vibrate,

@@ -41,6 +41,7 @@ public final class DoseSync {
         renewSession(c);
         List<String> synced = new ArrayList<>();
         List<JSONObject> items = new ArrayList<>();
+        List<String> recorded = new ArrayList<>();
         try {
             for (String date : new String[] {today, tomorrow}) {
                 List<JSONObject> forDate = new ArrayList<>();
@@ -49,7 +50,11 @@ public final class DoseSync {
                     String path = "/doses?date=" + date + (p.isEmpty() ? "" : "&patientId=" + p);
                     try {
                         JSONArray doses = new JSONArray(Api.get(c, path));
-                        for (int i = 0; i < doses.length(); i++) slots(c, doses.getJSONObject(i), date, forDate);
+                        for (int i = 0; i < doses.length(); i++) {
+                            JSONObject d = doses.getJSONObject(i);
+                            if (DONE.contains(d.optString("status"))) recorded.add(d.optString("id"));
+                            else slots(c, d, date, forDate);
+                        }
                     } catch (Api.AuthException e) {
                         throw e;
                     } catch (IOException | JSONException e) {
@@ -66,6 +71,7 @@ public final class DoseSync {
         }
         if (synced.isEmpty()) return false;
         AlarmStore.replaceForDates(c, synced, items);
+        AlarmScheduler.recorded(c, recorded);
         AlarmScheduler.rescheduleAll(c);
         TendedPrefs.alarms(c).edit().putLong("lastSync", System.currentTimeMillis()).apply();
         return true;
@@ -85,7 +91,6 @@ public final class DoseSync {
     }
 
     private static void slots(Context c, JSONObject d, String date, List<JSONObject> out) throws JSONException {
-        if (DONE.contains(d.optString("status"))) return;
         String doseId = d.optString("id");
         if (doseId.isEmpty() || AlarmStore.isHandled(c, doseId)) return;
         String doseDate = d.isNull("date") ? date : d.optString("date", date);

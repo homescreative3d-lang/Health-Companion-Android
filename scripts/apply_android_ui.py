@@ -52,6 +52,11 @@ def patch_code(front):
     patch(src / "hooks/useCareApp.ts", [
         ("  const signOut = () => {\n", "  const signOut = () => {\n    tokenStore.forget();\n"),
     ])
+    # The phone rings by itself, also while the app is open. A second alarm in the page would keep ringing.
+    patch(src / "hooks/useAlarms.ts", [
+        ('import { useCallback, useEffect, useRef, useState } from "react";\n', 'import { useCallback, useEffect, useRef, useState } from "react";\nimport { Capacitor } from "@capacitor/core";\n'),
+        ('  const ringing = timing && timing.alertMode !== "notification";\n', '  const ringing = !Capacitor.isNativePlatform() && timing && timing.alertMode !== "notification";\n'),
+    ])
     # No bar across the top. Alerts are on Today, and the account is under More.
     patch(src / "App.tsx", [('{!(Capacitor.isNativePlatform() && app.screen === "login") && <TopBar />}', "{!Capacitor.isNativePlatform() && <TopBar />}")])
     # Email only, to log in and to sign up. A mobile number typed at log in still works, because care homes
@@ -77,7 +82,9 @@ def patch_code(front):
         ('icon: Clock3, mobile: true },\n', 'icon: History, mobile: true },\n'),
         ('  { id: "profile", label: "Profile", icon: User, mobile: true },\n', '  { id: "profile", label: "More", icon: Ellipsis, mobile: true },\n'),
         ('  profileDetails: "profile",\n', "".join(f'  "{t}": "{home.get(t, "profile")}",\n' for t in ["calendar", *TABS]) + '  profileDetails: "profile",\n'),
-        ('import { Activity, CalendarDays, Clock3, Home, PackageSearch, Pill, User } from', 'import { Activity, Ellipsis, History, Home, Package, Pill } from'),
+        ('import { Activity, CalendarDays, Clock3, Home, PackageSearch, Pill, User } from', 'import { Activity, Ellipsis, History, Home, Package } from'),
+        ('label: "Medicines", icon: Pill,', 'label: "Medicines", icon: CapsuleIcon,'),
+        ('import type { LucideIcon } from "lucide-react";\n', 'import type { LucideIcon } from "lucide-react";\nimport { CapsuleIcon } from "../../android/CapsuleIcon";\n'),
     ])
     patch(src / "components/navigation/AppNav.tsx", [
         ('base === "stock"\n        ? "medicines"\n        : base === "activity"\n          ? "profile"\n          : base\n', 'base === "activity"\n        ? "profile"\n        : base\n'),

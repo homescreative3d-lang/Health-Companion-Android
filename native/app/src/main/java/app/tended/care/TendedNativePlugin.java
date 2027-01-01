@@ -52,6 +52,7 @@ public class TendedNativePlugin extends Plugin {
         Context c = getContext();
         TendedPrefs.session(c).edit().remove("token").remove("patientIds").apply();
         AlarmStore.clear(c);
+        AlarmScheduler.stopAll(c);
         AlarmScheduler.rescheduleAll(c);
         call.resolve();
     }
@@ -59,7 +60,8 @@ public class TendedNativePlugin extends Plugin {
     /**
      * Replaces the alarms for the given dates with the web app's latest schedule.
      * Options: alarms[], dates[], tone, vibrate, alertMode, leadMinutes, repeatMinutes,
-     * finalNotificationEnabled, patientIds[], ownPlan, plannedUntil, zones, apiBase, token.
+     * finalNotificationEnabled, patientIds[], ownPlan, plannedUntil, zones, apiBase, token,
+     * recorded[] (doses already taken or skipped, which go quiet).
      */
     @PluginMethod
     public void syncAlarms(PluginCall call) {
@@ -104,6 +106,10 @@ public class TendedNativePlugin extends Plugin {
             if (AlarmStore.replaceForDates(c, dates, items)) {
                 changed = true;
             }
+            List<String> recorded = new ArrayList<>();
+            JSArray done = call.getArray("recorded", new JSArray());
+            for (int i = 0; i < done.length(); i++) recorded.add(done.optString(i));
+            changed |= AlarmScheduler.recorded(c, recorded);
             // The web app syncs every 30 s while open; only touch AlarmManager when something changed.
             int scheduled = changed ? AlarmScheduler.rescheduleAll(c) : AlarmScheduler.scheduledCount(c);
             TendedJobService.scheduleAll(c);

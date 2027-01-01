@@ -5,6 +5,7 @@ import "./prototype.css";
 import { AndroidUi } from "./AndroidUi";
 import { applyLook, applySettings } from "./look";
 import { setUpAlarms } from "./device/alarms";
+import { setUpBack } from "./back";
 import { setUpDownloads } from "./share";
 import { setUpSheets } from "./sheets";
 
@@ -23,6 +24,7 @@ window.addEventListener("hashchange", markScreen);
 markScreen();
 
 setUpSheets();
+setUpBack();
 const host = document.createElement("div");
 document.body.append(host);
 createRoot(host).render(<AndroidUi />);
