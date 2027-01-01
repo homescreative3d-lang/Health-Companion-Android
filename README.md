@@ -36,10 +36,13 @@ schedule and session to the native layer in `native/`, which:
   is unlocked (`LOCKED_BOOT_COMPLETED`).
 - **Rings with `AlarmManager.setAlarmClock`**, Android's most reliable alarm type (exact, fires in
   Doze, shows the next alarm on the lock screen). Clock and time-zone changes reschedule alarms.
-- **Shows a full-screen alarm over the lock screen** with an insistent sound on the alarm stream,
+- **Shows a full-screen alarm over the lock screen and over other apps** with an insistent sound on the alarm stream,
   plus **Taken / Snooze 5 min / Dismiss**. "Taken" records the dose through the API directly.
   Everything due at one moment rings as one alarm, and one tap answers it. Dismissing an early
   reminder also stops its repeats, but the dose still rings at its own time.
+  Over the lock screen and with the screen off this is Android's full-screen alarm. While another app is in
+  use Android shows only a banner, so the person allows "Display over other apps" once. Until then the
+  banner rings. The screen ignores touches for its first 0.8 seconds, so that typing can't record a dose.
 - **Sets 31 days of reminders at once**, worked out on the phone. They come with or without a connection,
   in alarm and in notification mode. Android allows 500 per app, so the nearest 400 are set and the rest
   follow. An ended session never removes them; only signing out does.
@@ -47,7 +50,7 @@ schedule and session to the native layer in `native/`, which:
   If reminders are about to run out it asks the person to open the app. After a restart it tells
   them which doses were missed while the phone was off.
 - **Checks phone settings that silence alarms** (notifications, alarm channel, exact alarms,
-  full-screen alarms, battery optimisation) and links straight to each fix. Signed-in users are
+  full-screen alarms, display over other apps, battery optimisation) and links straight to each fix. Signed-in users are
   reminded at most every 3 days while something needs fixing.
 
 Open **More → Settings → App updates & alarms** (or long-press the Tended icon) to review these

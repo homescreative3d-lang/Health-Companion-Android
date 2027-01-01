@@ -111,10 +111,16 @@ public class AppSettingsActivity extends Activity {
         for (Reliability.Check ch : Reliability.checks(this)) {
             if (!ch.ok) problems++;
             card.addView(checkRow(ch));
+            // Android 15 and later refuse this at first for apps that don't come from a store.
+            if (!ch.ok && ch.key.equals(Reliability.OVER_APPS) && Build.VERSION.SDK_INT >= 35) {
+                card.addView(text("If Android refuses: open Tended's app info, tap the three dots at the top, choose "
+                    + "\"Allow restricted settings\", then tap Fix again.", 13, MUTED, false));
+                card.addView(button("Open app info", false, v -> openAppInfo()));
+            }
         }
         TextView summary = text(problems == 0
-            ? "✓ This phone is set up so alarms ring on time, even when Tended is closed or the phone is locked."
-            : "Fix the items above so medicine alarms always ring.", 14, problems == 0 ? PRIMARY : 0xFF8A5A0B, false);
+            ? "✓ This phone is set up so alarms ring on time and open on the screen, even when it is off, locked or showing another app."
+            : "Fix the items above so medicine alarms always ring and open on the screen.", 14, problems == 0 ? PRIMARY : 0xFF8A5A0B, false);
         summary.setPadding(0, dp(8), 0, 0);
         card.addView(summary);
 
@@ -136,8 +142,18 @@ public class AppSettingsActivity extends Activity {
                 + "and keep it out of \"Sleeping apps\".", 13, MUTED, false);
             oem.setPadding(0, dp(10), 0, 0);
             card.addView(oem);
-            card.addView(button("Open app battery settings", false,
-                v -> open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())))));
+            card.addView(button("Open app battery settings", false, v -> openAppInfo()));
+        }
+        // These makers have switches of their own, which Android can't report.
+        if (samsung.contains("xiaomi") || samsung.contains("oppo") || samsung.contains("vivo") || samsung.contains("realme")) {
+            TextView pop = text("On " + Build.MANUFACTURER + " phones also open Tended's permissions and allow it to show on the lock screen "
+                + "and to open pop-up windows from the background. Otherwise the alarm rings but its screen may not open.", 13, MUTED, false);
+            pop.setPadding(0, dp(10), 0, 0);
+            card.addView(pop);
+            card.addView(button("Open app permissions", false, v -> {
+                if (samsung.contains("xiaomi")) open(new Intent("miui.intent.action.APP_PERM_EDITOR").putExtra("extra_pkgname", getPackageName()));
+                else openAppInfo();
+            }));
         }
         content.addView(card);
 
@@ -336,8 +352,12 @@ public class AppSettingsActivity extends Activity {
         try {
             startActivity(i);
         } catch (RuntimeException e) {
-            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+            openAppInfo();
         }
+    }
+
+    private void openAppInfo() {
+        startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
     }
 
     private void section(String s) {

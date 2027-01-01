@@ -143,8 +143,8 @@ public class MainActivity extends BridgeActivity {
         new AlertDialog.Builder(this)
             .setTitle("Make sure alarms always ring")
             .setMessage(problems == 1
-                ? "One phone setting may stop medicine alarms from ringing on time. It takes a few seconds to fix."
-                : problems + " phone settings may stop medicine alarms from ringing on time. They take a few seconds to fix.")
+                ? "One phone setting may stop medicine alarms from ringing on time or opening over other apps. It takes a few seconds to fix."
+                : problems + " phone settings may stop medicine alarms from ringing on time or opening over other apps. They take a few seconds to fix.")
             .setPositiveButton("Review", (d, w) -> startActivity(new Intent(this, AppSettingsActivity.class)))
             .setNegativeButton("Later", null)
             .show();

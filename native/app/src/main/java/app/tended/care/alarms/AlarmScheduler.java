@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import app.tended.care.AppVisibility;
@@ -180,7 +181,7 @@ public final class AlarmScheduler {
             if (!loud) notifyOnce(c, a);
             anyLoud |= loud;
         }
-        if (anyLoud) ring(c);
+        if (anyLoud) ring(c, true);
     }
 
     public static String reminderChannel(Context c) {
@@ -250,8 +251,13 @@ public final class AlarmScheduler {
         }
     }
 
-    /** Rings for everything that is due or coming up now, as one alarm. */
-    private static void ring(Context c) {
+    /** True when the alarm screen may open while another app is in use (Android 10+ asks the user). */
+    public static boolean canOpenOverApps(Context c) {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(c);
+    }
+
+    /** Rings for everything that is due or coming up now, as one alarm. {@code fresh}: something new is due. */
+    private static void ring(Context c, boolean fresh) {
         List<JSONObject> now = Ringing.loud(c);
         if (now.isEmpty()) return;
         StringBuilder doses = new StringBuilder();
@@ -292,8 +298,15 @@ public final class AlarmScheduler {
         } catch (SecurityException ignored) {
             // notification permission revoked; Reliability screen tells the user
         }
-        // While Tended is on the screen Android shows only a small banner, so open the alarm itself.
-        if (AppVisibility.isForeground()) c.startActivity(screen);
+        // Android opens the screen by itself only when the phone is locked or its screen is off. While the
+        // phone is in use, in Tended or in another app, it shows a small banner, so open the alarm itself.
+        if (AppVisibility.isForeground() || (fresh && canOpenOverApps(c))) {
+            try {
+                c.startActivity(screen);
+            } catch (RuntimeException ignored) {
+                // refused by this phone: the banner still rings, and the next alarms must be set
+            }
+        }
     }
 
     /** "Metformin: take 1 tablet", or "3 medicines" when several ring together. */
@@ -316,7 +329,7 @@ public final class AlarmScheduler {
         for (String d : doses) NotificationManagerCompat.from(c).cancel(AlarmStore.slotId(d, 0));
         if (wasLoud) {
             NotificationManagerCompat.from(c).cancel(NOTE_RINGING);
-            ring(c); // anything left
+            ring(c, false); // anything left
         }
         AlarmActivity.refresh();
     }

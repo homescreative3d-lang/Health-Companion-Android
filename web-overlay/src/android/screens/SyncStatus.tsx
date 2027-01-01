@@ -63,7 +63,7 @@ export function SyncLine() {
       {silent > 0 && (
         <button className="a-offline ask" onClick={() => void TendedNative.openAppSettings()}>
           <BellOff size={18} aria-hidden="true" />
-          Reminders may not ring on this phone. Tap to fix.
+          Alarms need a setting on this phone. Tap to fix.
         </button>
       )}
       {s.ready && s.cloud.enabled && !s.online && (
