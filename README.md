@@ -74,8 +74,14 @@ server change. Staff accounts made by a care home open the care home only.
 
 ## Data on the phone, offline and sync
 
-`web-overlay/src/android/device/` keeps a copy of the data on the phone. Online, the server answers.
-Offline, the phone does (`engine.ts` follows the same rules as the server) and changes wait in line.
+`web-overlay/src/android/device/` keeps a copy of everybody's data on the phone, fetched right after the
+first sign-in. Screens read from that copy, so they open at once, also when the server is slow or asleep
+(`engine.ts` follows the same rules as the server). The server is asked in the background, and the screens
+change when it knows something newer.
+
+Changes go to the server first. If it doesn't answer within 1.5 seconds, the phone applies them, keeps them
+in line and sends them in the background. Someone who records a dose that another person just gave is told
+not to give it again. An app update starts only when nothing is waiting, or after asking.
 
 - Each change has an id, so the server never counts one twice, and keeps the time the person tapped.
 - Two people record the same dose: the first stays, both are in the change history, and both are told.

@@ -1,9 +1,11 @@
 /**
  * Keeps a full copy of the person's data on the phone and decides who answers each request.
  *
- * - Online: the server answers, and the copy is refreshed after every change.
- * - No connection: the phone answers. Changes are applied at once, kept in order with the time they
- *   were made, and sent when the connection is back.
+ * - Reading: the phone answers at once. The server is asked in the background, and the screens change
+ *   if it knows something newer.
+ * - Changing something: the server is asked first, so two people can't both give the same dose without
+ *   noticing. If it doesn't answer quickly, the change is applied here, kept in order with the time it
+ *   was made, and sent in the background.
  * - Sync off (one person, no family): the phone always answers. The changes stay in the same list, so
  *   turning sync on later sends them all.
  *
@@ -18,6 +20,7 @@ import { noData, type Data, type Shown } from "./rows";
 import { forget, read, write } from "./store";
 import { compare } from "./merge";
 import { addDays, local } from "./plan";
+import { gist } from "./same";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Change = {
@@ -54,11 +57,18 @@ export type PhoneState = {
   cloud: Cloud;
   syncedAt: string;
   sending: boolean;
+  /** Goes up each time the server knew something newer, so that screens read again. */
+  news: number;
 };
 
 const KINDS = ["patients", "medicines", "doses", "refills", "records", "changes", "zones", "names"] as const;
 const ON: Cloud = { enabled: true, canChange: false };
+/** How long to wait for an answer that only the server can give. */
 const SLOW = 9_000;
+/** How long a change waits for the server before the phone takes over. */
+const QUICK = 1_500;
+/** In the background there is time for a server that first has to wake up. */
+const PATIENT = 60_000;
 const uuid = () => crypto.randomUUID();
 
 class Phone {
@@ -79,8 +89,14 @@ class Phone {
   private loading: Promise<void> | null = null;
   private sending: Promise<void> | null = null;
   private pulling = 0;
+  private news = 0;
+  /** Last time each question was checked with the server, and the answer that led to a new copy. */
+  private asking = new Map<string, number>();
+  private known = new Map<string, string>();
+  private met = new Set<string>();
+  private ended = new Set<() => void>();
   private watchers = new Set<() => void>();
-  private shown: PhoneState = { ready: false, online: true, waiting: 0, checks: [], cloud: ON, syncedAt: "", sending: false };
+  private shown: PhoneState = { ready: false, online: true, waiting: 0, checks: [], cloud: ON, syncedAt: "", sending: false, news: 0 };
 
   constructor() {
     window.addEventListener("online", () => this.wake(0));
@@ -103,6 +119,11 @@ class Phone {
     this.watchers.add(fn);
     return () => void this.watchers.delete(fn);
   };
+  /** Called when the server says, in the background, that this session has ended. */
+  onEnded = (fn: () => void) => {
+    this.ended.add(fn);
+    return () => void this.ended.delete(fn);
+  };
   private tell() {
     this.shown = {
       ready: this.ready,
@@ -112,6 +133,7 @@ class Phone {
       cloud: this.cloud,
       syncedAt: this.syncedAt,
       sending: !!this.sending,
+      news: this.news,
     };
     this.watchers.forEach((w) => w());
   }
@@ -137,6 +159,9 @@ class Phone {
       this.checks = [];
       this.cloud = ON;
       this.syncedAt = "";
+      this.asking.clear();
+      this.known.clear();
+      this.met.clear();
       this.loading = !user
         ? null
         : read([...KINDS, "waiting", "checks", "about"].map(this.key)).then((v) => {
@@ -167,7 +192,7 @@ class Phone {
   }
 
   // ---------- talking to the server ----------
-  private async send<T>(path: string, init: RequestInit = {}, change?: Change): Promise<{ body: T; conflict: boolean }> {
+  private async send<T>(path: string, init: RequestInit = {}, change?: Change, wait = PATIENT): Promise<{ body: T; conflict: boolean }> {
     let conflict = false;
     const headers: Record<string, string> = change
       ? {
@@ -179,8 +204,10 @@ class Phone {
         }
       : {};
     const stop = new AbortController();
-    // Waiting for a sleeping server is only worth it when the phone can't answer instead.
-    const timer = this.ready ? window.setTimeout(() => stop.abort(), SLOW) : 0;
+    let late = false;
+    // Without a copy on the phone there is nothing to fall back to, so it waits for as long as it takes.
+    const timer = this.ready ? window.setTimeout(() => ((late = true), stop.abort()), wait) : 0;
+    const token = tokenStore.get();
     try {
       const body = await overNetwork<T>(path, {
         ...init,
@@ -191,7 +218,9 @@ class Phone {
       this.reached(true);
       return { body, conflict };
     } catch (e) {
-      if (this.isOffline(e)) this.reached(false);
+      // Slow is not the same as offline.
+      if (this.isOffline(e) && !(late && wait === QUICK)) this.reached(false);
+      if (e instanceof ApiError && e.status === 401 && token === tokenStore.get()) this.ended.forEach((f) => f());
       throw e;
     } finally {
       window.clearTimeout(timer);
@@ -225,36 +254,67 @@ class Phone {
     }
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     const change = method === "GET" ? undefined : this.describe(method, path, body);
-    if (this.cloud.enabled && Date.now() >= this.retryAt) {
-      if (this.changes.length) await this.exchange().catch(() => {});
-      if (!this.changes.length && Date.now() >= this.retryAt)
-        try {
-          // The server judges a change made right now by what it has itself.
-          const r = await this.send<T>(path, init, change && { ...change, base: undefined });
-          if (change) this.version++;
-          if (change || this.isNews(path, r.body)) this.pullSoon();
-          return r.body;
-        } catch (e) {
-          if (!this.isOffline(e)) throw e;
-        }
+    const server = this.cloud.enabled && Date.now() >= this.retryAt;
+    if (!change) {
+      const mine = await this.locally<T>(method, path, body);
+      if (server) this.compareSoon(path, mine);
+      return mine;
     }
-    return this.locally<T>(method, path, body, change);
+    // Behind a waiting change, this one waits too: they must arrive in order.
+    if (server && !this.changes.length)
+      try {
+        // With what this phone was showing, the server can tell that somebody else was first.
+        const { problem, answer } = await this.deliver(change, QUICK);
+        this.version++;
+        if (problem?.fields) {
+          this.checks = [{ id: change.id, at: change.at, ...problem }, ...this.checks];
+          this.newer();
+        } else if (problem) {
+          // The fresh copy says who it was. Worth a moment, but not a long one.
+          await Promise.race([this.exchange().catch(() => {}), new Promise((r) => setTimeout(r, 2 * QUICK))]);
+          throw new ApiError(this.tooLate(answer) || problem.text, 409, "conflict");
+        } else await this.follow(method, path, body, change);
+        this.pullSoon();
+        return answer as T;
+      } catch (e) {
+        if (!this.isOffline(e)) throw e;
+      }
+    const mine = await this.locally<T>(method, path, body, change);
+    if (server) void this.exchange().catch(() => {});
+    return mine;
   };
-  /** The server's answer differs from the copy here, for example after a change on another phone. */
-  private isNews(path: string, body: unknown): boolean {
-    if (!Array.isArray(body)) return false;
-    if (path.startsWith("/medicines?"))
-      return body.some((m) => {
-        const mine = this.data.medicines.find((x) => x.id === m.id);
-        return !mine || mine.stockQuantity !== m.stockQuantity || mine.timesJson !== JSON.stringify(m.times);
-      });
-    if (path.startsWith("/doses?"))
-      return body.some((d) => {
-        const mine = this.data.doses.find((x) => x.id === d.id);
-        const done = (s?: string) => (s && ["taken", "skipped", "rescheduled"].includes(s) ? s : "");
-        return !d.isVirtual && (done(mine?.status) !== done(d.status) || !this.data.medicines.some((m) => m.id === d.medicineId));
-      });
-    return path === "/patient/all" && body.length !== this.data.patients.length;
+  /** Somebody recorded this dose while this phone still showed it as open. */
+  private tooLate(d?: Dose) {
+    if (!d?.medName || !["taken", "skipped"].includes(d.status)) return "";
+    const by = this.data.doses.find((x) => x.id === d.id)?.actionedByUserId;
+    const who = d.actionedByName || (by && this.data.names[by]) || "Someone else";
+    return d.status === "taken"
+      ? `${who} already gave ${d.medName}. Don't give it again.`
+      : `${who} already skipped ${d.medName}. Check with each other before giving it.`;
+  }
+  /** Makes the copy here show a change the server accepted, until the fresh copy is there. */
+  private async follow(method: string, path: string, body: any, change: Change) {
+    try {
+      this.engine(change.at, change.newId).handle(method, path, body);
+    } catch {
+      // The server knew more than this copy. The fresh one settles it.
+    }
+  }
+  /** Asks the server the same in the background, and fetches a new copy if it answers differently. */
+  private compareSoon(path: string, mine: unknown) {
+    if (this.changes.length || this.sending || Date.now() - (this.asking.get(path) || 0) < 5_000) return;
+    this.asking.set(path, Date.now());
+    const version = this.version;
+    void this.send(path)
+      .then(({ body }) => {
+        if (version !== this.version || this.changes.length) return;
+        const theirs = gist(body);
+        // An answer that stays different after a new copy is a difference in wording, not news.
+        if (theirs === gist(mine) || this.known.get(path) === theirs) return;
+        this.known.set(path, theirs);
+        void this.exchange().catch(() => {});
+      })
+      .catch(() => {});
   }
   private engine(at: string, newId: string) {
     this.data.names[this.user] = this.name;
@@ -309,7 +369,22 @@ class Phone {
     const key = this.key(`seen:${path}`);
     try {
       if (method === "GET" && this.ready && Date.now() < this.retryAt) throw new ApiError("", 0, "network");
-      const { body } = await this.send<T>(path, init);
+      // Opening the app doesn't wait for the server: the last answer first, then the new one.
+      if (method === "GET" && this.ready && !this.met.has(path) && !path.startsWith("/org")) {
+        this.met.add(path);
+        const [kept] = await read([key]);
+        if (kept !== undefined) {
+          void this.send<T>(path, init)
+            .then(({ body }) => {
+              if (path === "/doses/window") this.window = body as any;
+              void write({ [key]: body }).catch(() => {});
+              if (gist(body) !== gist(kept)) this.newer();
+            })
+            .catch(() => {});
+          return kept as T;
+        }
+      }
+      const { body } = await this.send<T>(path, init, undefined, SLOW);
       if (method === "GET" && this.user) void write({ [key]: body }).catch(() => {});
       if (path === "/auth/me") this.name = (body as any).displayName;
       if (path === "/doses/window") this.window = body as any;
@@ -322,6 +397,11 @@ class Phone {
       if (kept === undefined) throw e;
       return kept as T;
     }
+  }
+
+  private newer() {
+    this.news++;
+    this.tell();
   }
 
   // ---------- sending and fetching ----------
@@ -379,19 +459,23 @@ class Phone {
     // Something changed here while the copy was on its way: it is already old.
     if (version !== this.version || user !== this.user || this.changes.length) return;
     if (!this.name) this.name = s.names[this.user] || "";
+    const before = this.ready ? gist(this.data) : "";
+    // Links to photos work for an hour.
+    const links = this.ready && Date.now() - Date.parse(this.syncedAt) > 50 * 60_000;
     this.data = { ...noData(), patients, records: records.flat() };
     for (const k of ["medicines", "doses", "refills", "changes", "zones", "names"] as const) (this.data as any)[k] = s[k];
     this.ready = true;
     this.syncedAt = new Date().toISOString();
     await this.keep();
-    this.tell();
+    if (links || (before && before !== gist(this.data))) this.newer();
+    else this.tell();
   }
 
   private async sendFirst() {
     const c = this.changes[0];
     let problem: Omit<Check, "id" | "at"> | null = null;
     try {
-      problem = await this.deliver(c);
+      problem = (await this.deliver(c)).problem;
     } catch (e) {
       // Signed out or no answer: keep it and try again later.
       if (this.isOffline(e) || (e instanceof ApiError && e.status === 401)) throw e;
@@ -402,43 +486,53 @@ class Phone {
     await this.keep();
     this.tell();
   }
-  private async deliver(c: Change): Promise<Omit<Check, "id" | "at"> | null> {
+  /** Sends one change. Without an answer, it was not sent and the problem says why. */
+  private async deliver(c: Change, wait = PATIENT): Promise<{ problem: Omit<Check, "id" | "at"> | null; answer?: any }> {
     let { body, path } = c;
     let fields: Check["fields"];
     if (c.method === "PUT" && c.base) {
-      const now = await this.current(path);
+      const now = await this.current(path, wait);
       if (!now)
-        return { title: `${c.label} was removed`, text: "Someone removed it on another phone, so your edit wasn't added." };
+        return { problem: { title: `${c.label} was removed`, text: "Someone removed it on another phone, so your edit wasn't added." } };
       const merged = compare(c.base, body, now);
       body = merged.body;
       fields = merged.clashes;
     }
     if (c.path.endsWith("/reschedule") && c.path.startsWith("/medicine-actions") && c.base) {
-      const now = await this.current(`/medicines/${c.base.id}?patientId=${c.base.patientId}`);
+      const now = await this.current(`/medicines/${c.base.id}?patientId=${c.base.patientId}`, wait);
       const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
       if (now && !same(now.times, c.base.times) && !same(now.times, body.times))
         return {
-          title: `${c.label}: times changed twice`,
-          text: "The times were changed on another phone too. Those are in use. Yours weren't added.",
-          fields: [{ key: "times", mine: body.times, theirs: now.times }],
+          problem: {
+            title: `${c.label}: times changed twice`,
+            text: "The times were changed on another phone too. Those are in use. Yours weren't added.",
+            fields: [{ key: "times", mine: body.times, theirs: now.times }],
+          },
+          answer: now,
         };
       // The day it was meant for may have passed while the phone was offline.
       path = c.path;
     }
     const init = { method: c.method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
-    const { conflict, body: answer } = await this.send<any>(path, init, c);
+    const { conflict, body: answer } = await this.send<any>(path, init, c, wait);
     if (conflict) {
       const who = answer?.actionedByName ? `${answer.actionedByName} also` : "Someone else also";
       return {
-        title: `Check ${answer?.medName || "this dose"}`,
-        text: `${who} recorded this dose while your phone was offline. Ask each other what was given. Your record is in the change history.`,
+        problem: {
+          title: `Check ${answer?.medName || "this dose"}`,
+          text: `${who} recorded this dose while your phone was offline. Ask each other what was given. Your record is in the change history.`,
+        },
+        answer,
       };
     }
-    return fields?.length
-      ? { title: `${c.label}: changed twice`, text: "Someone changed the same details on another phone. Theirs are in use.", fields, path }
-      : null;
+    return {
+      answer,
+      problem: fields?.length
+        ? { title: `${c.label}: changed twice`, text: "Someone changed the same details on another phone. Theirs are in use.", fields, path }
+        : null,
+    };
   }
-  private async current(path: string): Promise<Shown | undefined> {
+  private async current(path: string, wait = PATIENT): Promise<Shown | undefined> {
     const [, kind, id, more, recordId] = path.split(/[/?]/);
     const url =
       kind === "medicines"
@@ -446,7 +540,7 @@ class Phone {
         : kind === "patients"
           ? `/patients/${id}/${more}`
           : "/patient/all";
-    const { body } = await this.send<Shown[]>(url);
+    const { body } = await this.send<Shown[]>(url, {}, undefined, wait);
     return body.find((x) => x.id === (kind === "patients" ? recordId : id));
   }
   /** Turns a refusal into something the person can act on, or nothing when there is nothing to do. */

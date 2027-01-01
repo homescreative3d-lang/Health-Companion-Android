@@ -45,6 +45,8 @@ public class AppSettingsActivity extends Activity {
     private volatile boolean checking;
     /** Said yes, but Android must first be told that Tended may install updates. */
     private boolean startWhenAllowed;
+    /** While the changes on this phone are sent, before an update starts. */
+    private long sendUntil;
     private final Handler clock = new Handler(Looper.getMainLooper());
     private String drawn = "";
 
@@ -150,7 +152,9 @@ public class AppSettingsActivity extends Activity {
     /** Draws the update card again when something changed, such as the download or Android's answer. */
     private void renderUpdates() {
         UpdateManager.Step step = UpdateManager.step(this);
-        String status = UpdateManager.lastStatus(this);
+        String status = sendUntil > 0 ? "Sending " + changes() + " to the server first." : UpdateManager.lastStatus(this);
+        if (step == UpdateManager.Step.REINSTALL && UpdateManager.waiting(this) > 0)
+            status += " First connect to the internet and open Tended: " + changes() + " would be lost.";
         int percent = step == UpdateManager.Step.DOWNLOADING ? UpdateManager.percent(this) : 0;
         String now = step + status + percent + checking + UpdateManager.lastCheck(this);
         if (now.equals(drawn)) return;
@@ -170,7 +174,7 @@ public class AppSettingsActivity extends Activity {
 
         switch (step) {
             case AVAILABLE:
-                up.addView(button("Download and install", true, v -> askToStart()));
+                if (sendUntil == 0) up.addView(button("Download and install", true, v -> askToStart()));
                 break;
             case DOWNLOADING:
                 ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -220,6 +224,7 @@ public class AppSettingsActivity extends Activity {
 
     /** Keeps the card true while the screen is open. */
     private void follow() {
+        checkSent();
         inBackground(() -> UpdateManager.resume(getApplicationContext()));
         clock.postDelayed(this::follow, 1000);
     }
@@ -258,8 +263,43 @@ public class AppSettingsActivity extends Activity {
 
     private void startUpdate() {
         startWhenAllowed = false;
-        if (UpdateManager.canInstall(this)) inBackground(() -> UpdateManager.start(getApplicationContext()));
-        else allowInstalls();
+        if (!UpdateManager.canInstall(this)) allowInstalls();
+        else if (UpdateManager.waiting(this) > 0) sendFirst();
+        else inBackground(() -> UpdateManager.start(getApplicationContext()));
+    }
+
+    /** What was recorded here goes to the server before the app is replaced. */
+    private void sendFirst() {
+        if (TendedNativePlugin.syncNow()) {
+            sendUntil = System.currentTimeMillis() + 20_000;
+            renderUpdates();
+        } else notSent();
+    }
+
+    /** Called every second while the screen is open. */
+    private void checkSent() {
+        if (sendUntil == 0) return;
+        boolean sent = UpdateManager.waiting(this) == 0;
+        if (!sent && System.currentTimeMillis() < sendUntil) return;
+        sendUntil = 0;
+        if (sent) startUpdate();
+        else notSent();
+    }
+
+    private void notSent() {
+        if (isFinishing()) return;
+        new AlertDialog.Builder(this)
+            .setTitle(changes() + " not sent yet")
+            .setMessage("Tended couldn't reach the server. What you recorded stays on this phone during the update and is sent afterwards.")
+            .setPositiveButton("Try again", (d, w) -> sendFirst())
+            .setNeutralButton("Update anyway", (d, w) -> inBackground(() -> UpdateManager.start(getApplicationContext())))
+            .setNegativeButton("Later", null)
+            .show();
+    }
+
+    private String changes() {
+        int n = UpdateManager.waiting(this);
+        return n == 1 ? "1 change" : n + " changes";
     }
 
     private boolean askedToAllow;

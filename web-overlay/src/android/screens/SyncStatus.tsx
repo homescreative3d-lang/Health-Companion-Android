@@ -1,6 +1,6 @@
 /** What the person needs to know about data on this phone, and nothing when all is well. */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { BellOff, CloudOff, TriangleAlert } from "lucide-react";
+import { BellOff, CloudOff, RefreshCw, TriangleAlert } from "lucide-react";
 import { useCare } from "../../hooks/CareAppContext";
 import { confirmAction } from "../../components/ConfirmHost";
 import { fmtTime, today, toLocalIsoDate } from "../../lib/dates";
@@ -43,8 +43,23 @@ export function SyncLine() {
     document.addEventListener("visibilitychange", look);
     return () => document.removeEventListener("visibilitychange", look);
   }, []);
+  // Only worth a line when it takes a moment.
+  const first = !s.ready && s.sending;
+  const old = s.ready && s.sending && s.online && Date.now() - Date.parse(s.syncedAt) > 10 * 60_000;
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!first && !old) return setSlow(false);
+    const t = window.setTimeout(() => setSlow(true), 1500);
+    return () => window.clearTimeout(t);
+  }, [first, old]);
   return (
     <>
+      {slow && (
+        <p className="a-offline" role="status">
+          <RefreshCw size={18} aria-hidden="true" />
+          {first ? "Saving everything on this phone, so it works without internet." : "Looking for changes from other phones."}
+        </p>
+      )}
       {silent > 0 && (
         <button className="a-offline ask" onClick={() => void TendedNative.openAppSettings()}>
           <BellOff size={18} aria-hidden="true" />

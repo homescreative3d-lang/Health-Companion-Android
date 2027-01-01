@@ -12,8 +12,7 @@ import {
   markOf,
   readingText,
   readingsIn,
-  useRecords,
-} from "../facts";
+  useRecords, useNews } from "../facts";
 import { Card, Choices, Head, MedArt, Note, Row, Tile, go } from "../parts";
 
 const FILTERS = [
@@ -34,6 +33,7 @@ export function History() {
   const { records } = useRecords(id, app.can("medical_history"));
   const last = readingsIn(records)[0];
 
+  const news = useNews();
   useEffect(() => {
     if (!id) return setRows([]);
     let live = true;
@@ -44,7 +44,7 @@ export function History() {
     return () => {
       live = false;
     };
-  }, [id, days]);
+  }, [id, days, news]);
   useEffect(() => {
     setRows(null);
     setDays(7);

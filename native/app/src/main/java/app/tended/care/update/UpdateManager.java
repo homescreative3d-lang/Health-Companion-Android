@@ -97,6 +97,11 @@ public final class UpdateManager {
 
     public static void setWithoutAsking(Context c, boolean on) { prefs(c).edit().putBoolean("withoutAsking", on).apply(); }
 
+    /** Changes made in the app that the server doesn't have yet. */
+    public static int waiting(Context c) { return prefs(c).getInt("waiting", 0); }
+
+    public static void setWaiting(Context c, int count) { prefs(c).edit().putInt("waiting", count).apply(); }
+
     static void set(Context c, Step step, String status) {
         prefs(c).edit().putString("step", step.name()).putString("status", status).putLong("stepAt", System.currentTimeMillis()).commit();
     }
@@ -129,7 +134,7 @@ public final class UpdateManager {
     public static void backgroundCheck(Context c) {
         resume(c);
         if (check(c) != Step.AVAILABLE) return;
-        if (withoutAsking(c) && canInstall(c)) start(c);
+        if (withoutAsking(c) && canInstall(c) && waiting(c) == 0) start(c);
         else if (shouldAsk(c)) {
             asked(c);
             notifyUser(c, "Tended " + newVersion(c) + " is available", "Tap to download and install", settingsIntent(c));

@@ -55,6 +55,8 @@ export interface TendedNativePlugin {
   googleSignIn(options: { clientId: string }): Promise<{ credential?: string }>;
   /** Doses marked as taken on an alarm while offline. Each is handed over once. */
   takeAlarmRecords(): Promise<{ doses: { doseId: string; at: string }[] }>;
+  /** How many changes are not on the server yet. An app update sends them first. */
+  setWaiting(options: { count: number }): Promise<void>;
   openAppSettings(): Promise<void>;
   getStatus(): Promise<{
     versionName: string;

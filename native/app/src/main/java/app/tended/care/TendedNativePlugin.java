@@ -26,6 +26,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 
 /**
  * Bridge between the Tended web app and Android: hands the alarm schedule and session to the
@@ -33,6 +34,28 @@ import java.io.IOException;
  */
 @CapacitorPlugin(name = "TendedNative")
 public class TendedNativePlugin extends Plugin {
+    /** The page that is open now, if any. */
+    private static WeakReference<TendedNativePlugin> open = new WeakReference<>(null);
+
+    @Override
+    public void load() {
+        open = new WeakReference<>(this);
+    }
+
+    /** Asks the open page to send what it recorded to the server. False when no page is open. */
+    static boolean syncNow() {
+        TendedNativePlugin p = open.get();
+        if (p == null || p.getBridge() == null) return false;
+        p.getBridge().executeOnMainThread(() -> p.getBridge().getWebView().evaluateJavascript("window.tendedSync && window.tendedSync()", null));
+        return true;
+    }
+
+    /** How many changes are only on this phone. */
+    @PluginMethod
+    public void setWaiting(PluginCall call) {
+        UpdateManager.setWaiting(getContext(), call.getInt("count", 0));
+        call.resolve();
+    }
 
     /** Saves the signed-in session so alarms can be refreshed while the app is closed. */
     @PluginMethod

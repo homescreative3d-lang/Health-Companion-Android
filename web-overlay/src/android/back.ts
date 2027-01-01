@@ -52,6 +52,7 @@ export function back(): boolean {
   return true;
 }
 
+/** Exported to the page for MainActivity.java. */
 export function setUpBack() {
   (window as unknown as { tendedBack: () => boolean }).tendedBack = back;
 }
