@@ -1,0 +1,28 @@
+/** Starts the Android-only parts of the interface. Imported by main.tsx in the Android build. */
+import { createRoot } from "react-dom/client";
+import "./dark-colors.css";
+import "./prototype.css";
+import { AndroidUi } from "./AndroidUi";
+import { applyLook, applySettings } from "./look";
+import { setUpAlarms } from "./device/alarms";
+import { setUpDownloads } from "./share";
+import { setUpSheets } from "./sheets";
+
+void applyLook();
+applySettings();
+setUpDownloads();
+setUpAlarms();
+// The phone may have switched between light and dark while Tended was in the background.
+document.addEventListener("visibilitychange", () => !document.hidden && void applyLook());
+
+/** Lets the styles know which screen is open. */
+const markScreen = () =>
+  (document.documentElement.dataset.screen =
+    window.location.hash.replace(/^#\/?/, "").split("/")[0] || "today");
+window.addEventListener("hashchange", markScreen);
+markScreen();
+
+setUpSheets();
+const host = document.createElement("div");
+document.body.append(host);
+createRoot(host).render(<AndroidUi />);

@@ -1,7 +1,12 @@
 package app.tended.care;
 
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
+import android.net.Uri;
+import android.util.Base64;
+import androidx.core.content.FileProvider;
 import app.tended.care.alarms.AlarmScheduler;
 import app.tended.care.alarms.AlarmStore;
 import app.tended.care.update.UpdateManager;
@@ -18,6 +23,9 @@ import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 
 /**
  * Bridge between the Tended web app and Android: hands the alarm schedule and session to the
@@ -51,7 +59,7 @@ public class TendedNativePlugin extends Plugin {
     /**
      * Replaces the alarms for the given dates with the web app's latest schedule.
      * Options: alarms[], dates[], tone, vibrate, alertMode, leadMinutes, repeatMinutes,
-     * finalNotificationEnabled, patientIds[], apiBase, token.
+     * finalNotificationEnabled, patientIds[], ownPlan, plannedUntil, zones, apiBase, token.
      */
     @PluginMethod
     public void syncAlarms(PluginCall call) {
@@ -77,24 +85,23 @@ public class TendedNativePlugin extends Plugin {
                 call.getInt("repeatMinutes", 5),
                 Boolean.TRUE.equals(call.getBoolean("finalNotificationEnabled", true)));
 
+            Long until = call.getLong("plannedUntil");
+            if (until != null) AlarmStore.setPlannedUntil(c, until);
+            JSObject zones = call.getObject("zones");
+            if (zones != null) AlarmStore.setZones(c, zones);
+            AlarmStore.setOwnPlan(c, Boolean.TRUE.equals(call.getBoolean("ownPlan", false)));
             JSArray datesArr = call.getArray("dates", new JSArray());
             List<String> dates = new ArrayList<>();
             for (int i = 0; i < datesArr.length(); i++) dates.add(datesArr.optString(i));
 
             List<JSONObject> items = new ArrayList<>();
-            if (!"notification".equals(alertMode)) {
-                JSONArray arr = call.getArray("alarms", new JSArray());
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject a = arr.getJSONObject(i);
-                    if (AlarmStore.isHandled(c, a.optString("doseId"))) continue;
-                    items.add(a);
-                }
+            JSONArray arr = call.getArray("alarms", new JSArray());
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject a = arr.getJSONObject(i);
+                if (!AlarmStore.isHandled(c, a.optString("doseId"))) items.add(a);
             }
             boolean changed = !settingsBefore.equals(AlarmStore.tone(c) + AlarmStore.vibrate(c) + AlarmStore.alertMode(c));
-            if ("notification".equals(alertMode)) {
-                AlarmStore.clear(c);
-                changed = true;
-            } else if (AlarmStore.replaceForDates(c, dates, items)) {
+            if (AlarmStore.replaceForDates(c, dates, items)) {
                 changed = true;
             }
             // The web app syncs every 30 s while open; only touch AlarmManager when something changed.
@@ -108,6 +115,98 @@ public class TendedNativePlugin extends Plugin {
         } catch (JSONException e) {
             call.reject("Invalid alarm schedule", e);
         }
+    }
+
+    /** Doses marked as taken on an alarm while there was no connection. Each is handed over once. */
+    @PluginMethod
+    public void takeAlarmRecords(PluginCall call) {
+        call.resolve(new JSObject().put("doses", AlarmStore.takeOffline(getContext())));
+    }
+
+    /** Whether the phone itself is set to dark. */
+    @PluginMethod
+    public void getAppearance(PluginCall call) {
+        int night = getContext().getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        call.resolve(new JSObject().put("dark", night == Configuration.UI_MODE_NIGHT_YES));
+    }
+
+    /** Matches the status and navigation bars to the page, and remembers it for the next start. */
+    @PluginMethod
+    public void setAppearance(PluginCall call) {
+        boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", false));
+        TendedPrefs.ui(getContext()).edit().putBoolean("dark", dark).apply();
+        getActivity().runOnUiThread(() -> {
+            if (getActivity() instanceof MainActivity) ((MainActivity) getActivity()).applyAppearance(dark);
+            call.resolve();
+        });
+    }
+
+    /** Opens Android's share sheet with text. */
+    @PluginMethod
+    public void shareText(PluginCall call) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, call.getString("title", ""))
+            .putExtra(Intent.EXTRA_TEXT, call.getString("text", ""));
+        getActivity().startActivity(Intent.createChooser(send, call.getString("title", "")));
+        call.resolve();
+    }
+
+    /**
+     * Opens Android's share sheet with a file. The file waits in the app's private cache, and the
+     * chosen app may read only that file. Earlier ones are removed, as they hold health details.
+     */
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        String name = new File(call.getString("name", "")).getName();
+        if (name.isEmpty() || name.startsWith(".")) {
+            call.reject("The file has no name.");
+            return;
+        }
+        try {
+            File folder = new File(getContext().getCacheDir(), "shared");
+            if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("No space");
+            File[] old = folder.listFiles();
+            if (old != null) for (File f : old) f.delete();
+            File file = new File(folder, name);
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(Base64.decode(call.getString("data", ""), Base64.DEFAULT));
+            }
+            Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
+            Intent send = new Intent(Intent.ACTION_SEND).setType(call.getString("mime", "application/octet-stream"))
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri(name, uri));
+            getActivity().startActivity(Intent.createChooser(send, name));
+            call.resolve();
+        } catch (IOException | IllegalArgumentException e) {
+            call.reject("The file couldn't be shared. Check the phone's free space.", e);
+        }
+    }
+
+    /** Google's account picker. Resolves with {@code credential}, or nothing when the person closes it. */
+    @PluginMethod
+    public void googleSignIn(PluginCall call) {
+        String clientId = call.getString("clientId", "");
+        if (clientId == null || clientId.isEmpty()) {
+            call.reject("Google sign-in isn't set up.");
+            return;
+        }
+        getActivity().runOnUiThread(() -> GoogleSignIn.start(getActivity(), clientId, new GoogleSignIn.Callback() {
+            @Override
+            public void signedIn(String idToken) {
+                call.resolve(new JSObject().put("credential", idToken));
+            }
+
+            @Override
+            public void cancelled() {
+                call.resolve(new JSObject());
+            }
+
+            @Override
+            public void failed(String message) {
+                call.reject(message);
+            }
+        }));
     }
 
     /** Opens the native "App updates & alarms" screen. */

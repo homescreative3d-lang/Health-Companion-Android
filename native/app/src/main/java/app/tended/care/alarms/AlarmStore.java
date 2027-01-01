@@ -3,6 +3,7 @@ package app.tended.care.alarms;
 import android.content.Context;
 import android.content.SharedPreferences;
 import app.tended.care.TendedPrefs;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -10,6 +11,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -24,8 +26,9 @@ public final class AlarmStore {
     private static final String KEY_ALARMS = "alarms";
     private static final String KEY_FIRED = "fired";
     private static final String KEY_HANDLED = "handled";
+    private static final String KEY_OFFLINE = "recordedOffline";
     /** Alarms older than this are dropped from storage. */
-    private static final long KEEP_PAST_MS = 12L * 60 * 60_000;
+    private static final long KEEP_PAST_MS = 26L * 60 * 60_000;
 
     private AlarmStore() {}
 
@@ -91,7 +94,7 @@ public final class AlarmStore {
     }
 
     public static synchronized void clear(Context c) {
-        prefs(c).edit().remove(KEY_ALARMS).apply();
+        prefs(c).edit().remove(KEY_ALARMS).remove(KEY_OFFLINE).remove("plannedUntil").remove("ownPlan").apply();
     }
 
     // ---- Fired / handled bookkeeping (prevents double rings and missed-alarm false positives) ----
@@ -133,6 +136,55 @@ public final class AlarmStore {
             // best effort
         }
     }
+
+    // ---- Doses recorded on an alarm without a connection, until the app adds them to its own list ----
+
+    public static synchronized void recordOffline(Context c, String doseId) {
+        try {
+            JSONArray waiting = new JSONArray(prefs(c).getString(KEY_OFFLINE, "[]"));
+            waiting.put(new JSONObject().put("doseId", doseId).put("at", Instant.now().toString()));
+            prefs(c).edit().putString(KEY_OFFLINE, waiting.toString()).commit();
+        } catch (JSONException ignored) {
+            // both values are valid JSON
+        }
+    }
+
+    /** Hands the recorded doses over once. */
+    public static synchronized JSONArray takeOffline(Context c) {
+        String waiting = prefs(c).getString(KEY_OFFLINE, "[]");
+        prefs(c).edit().remove(KEY_OFFLINE).commit();
+        try {
+            return new JSONArray(waiting);
+        } catch (JSONException e) {
+            return new JSONArray();
+        }
+    }
+
+    /** The app's own list is newer than the server's, so alarms must not be refreshed from the server. */
+    public static boolean ownPlan(Context c) { return prefs(c).getBoolean("ownPlan", false); }
+
+    /** Until when the app planned alarms, or 0 if it never did. */
+    public static long plannedUntil(Context c) { return prefs(c).getLong("plannedUntil", 0); }
+
+    public static void setPlannedUntil(Context c, long at) { prefs(c).edit().putLong("plannedUntil", at).apply(); }
+
+    static long lastWarned(Context c) { return prefs(c).getLong("lastWarned", 0); }
+
+    static void setLastWarned(Context c, long at) { prefs(c).edit().putLong("lastWarned", at).apply(); }
+
+    /** Time zone a patient's doses are planned in. */
+    static TimeZone zone(Context c, String patientId) {
+        try {
+            String id = new JSONObject(prefs(c).getString("zones", "{}")).optString(patientId);
+            return id.isEmpty() ? TimeZone.getDefault() : TimeZone.getTimeZone(id);
+        } catch (JSONException e) {
+            return TimeZone.getDefault();
+        }
+    }
+
+    public static void setZones(Context c, JSONObject zones) { prefs(c).edit().putString("zones", zones.toString()).apply(); }
+
+    public static void setOwnPlan(Context c, boolean own) { prefs(c).edit().putBoolean("ownPlan", own).apply(); }
 
     // ---- Settings shared with the web app ----
 

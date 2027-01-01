@@ -13,6 +13,7 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -29,7 +30,7 @@ public final class DoseSync {
 
     /** Syncs today and tomorrow. Call off the main thread. Returns false if nothing could be fetched. */
     public static synchronized boolean run(Context c) {
-        if (!TendedPrefs.isSignedIn(c)) return false;
+        if (!TendedPrefs.isSignedIn(c) || AlarmStore.ownPlan(c)) return false;
         SharedPreferences session = TendedPrefs.session(c);
         String[] patients = session.getString("patientIds", "").split(",");
         Calendar cal = Calendar.getInstance();
@@ -37,6 +38,7 @@ public final class DoseSync {
         cal.add(Calendar.DAY_OF_MONTH, 1);
         String tomorrow = iso(cal);
 
+        renewSession(c);
         List<String> synced = new ArrayList<>();
         List<JSONObject> items = new ArrayList<>();
         try {
@@ -63,11 +65,23 @@ public final class DoseSync {
             return false; // keep what we have; the app will ask the user to sign in again
         }
         if (synced.isEmpty()) return false;
-        if ("notification".equals(AlarmStore.alertMode(c))) items.clear();
         AlarmStore.replaceForDates(c, synced, items);
         AlarmScheduler.rescheduleAll(c);
         TendedPrefs.alarms(c).edit().putLong("lastSync", System.currentTimeMillis()).apply();
         return true;
+    }
+
+    /** Keeps the session alive on a phone where the app itself is rarely opened. */
+    private static void renewSession(Context c) {
+        SharedPreferences session = TendedPrefs.session(c);
+        long now = System.currentTimeMillis();
+        if (now - session.getLong("renewedAt", 0) < 3L * 24 * 60 * 60_000) return;
+        try {
+            String token = new JSONObject(Api.post(c, "/auth/renew", null)).optString("token");
+            if (!token.isEmpty()) session.edit().putString("token", token).putLong("renewedAt", now).apply();
+        } catch (IOException | JSONException ignored) {
+            // the current session still works, or the doses request will say so
+        }
     }
 
     private static void slots(Context c, JSONObject d, String date, List<JSONObject> out) throws JSONException {
@@ -75,7 +89,7 @@ public final class DoseSync {
         String doseId = d.optString("id");
         if (doseId.isEmpty() || AlarmStore.isHandled(c, doseId)) return;
         String doseDate = d.isNull("date") ? date : d.optString("date", date);
-        long due = parse(doseDate, d.optString("time"));
+        long due = parse(doseDate, d.optString("time"), AlarmStore.zone(c, d.optString("patientId")));
         if (due <= 0) return;
 
         int lead = AlarmStore.leadMinutes(c);
@@ -107,10 +121,12 @@ public final class DoseSync {
         return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.getTime());
     }
 
-    /** Local time of a `YYYY-MM-DD` date and `HH:mm` time, or -1. */
-    static long parse(String date, String time) {
+    /** The moment of a `YYYY-MM-DD` date and `HH:mm` time in a zone, or -1. */
+    static long parse(String date, String time, TimeZone zone) {
         try {
-            Date d = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).parse(date + " " + time);
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
+            f.setTimeZone(zone);
+            Date d = f.parse(date + " " + time);
             return d == null ? -1 : d.getTime();
         } catch (java.text.ParseException e) {
             return -1;

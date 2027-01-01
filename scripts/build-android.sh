@@ -38,6 +38,7 @@ PY
 
 # ---- Android-owned web overlay (native alarms, session hand-off, App updates & alarms entry) ----
 # Files keep the web modules' exported API, so screens and hooks are unchanged.
+python3 "$ANDROID_REPO_DIR/scripts/apply_android_ui.py" "$FRONTEND_DIR"
 cp -R "$ANDROID_REPO_DIR/web-overlay/src/." "$FRONTEND_DIR/src/"
 python3 - <<'PY'
 from pathlib import Path
@@ -189,6 +190,16 @@ if old in source:
     source = source.replace(old, new)
 elif new not in source:
     raise SystemExit("Could not identify the Android applicationId in app/build.gradle")
+
+# Google sign-in (GoogleSignIn.java).
+if "androidx.credentials" not in source:
+    if "dependencies {\n" not in source:
+        raise SystemExit("Could not find dependencies in app/build.gradle")
+    source = source.replace("dependencies {\n", """dependencies {
+    implementation "androidx.credentials:credentials:1.3.0"
+    implementation "androidx.credentials:credentials-play-services-auth:1.3.0"
+    implementation "com.google.android.libraries.identity.googleid:googleid:1.1.1"
+""", 1)
 
 if "TENDED_VERSION_CODE" not in source:
     import re

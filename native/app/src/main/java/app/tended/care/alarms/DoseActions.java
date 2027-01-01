@@ -17,7 +17,7 @@ public final class DoseActions {
 
     private DoseActions() {}
 
-    /** Records the dose as taken on the server (off the main thread); callback runs on the main thread. */
+    /** Records the dose as taken, on this phone when there is no connection (off the main thread); callback runs on the main thread. */
     public static void markTaken(Context context, String doseId, Callback cb) {
         Context c = context.getApplicationContext();
         Handler main = new Handler(Looper.getMainLooper());
@@ -28,16 +28,26 @@ public final class DoseActions {
                 msg = "Unlock your phone and open Tended to record this dose.";
             } else {
                 try {
-                    Api.post(c, "/doses/" + doseId + "/taken", null);
+                    if (AlarmStore.ownPlan(c)) AlarmStore.recordOffline(c, doseId);
+                    else Api.post(c, "/doses/" + doseId + "/taken", null);
                     ok = true;
                     msg = "Marked as taken";
+                } catch (Api.AuthException e) {
+                    AlarmStore.recordOffline(c, doseId);
+                    ok = true;
+                    msg = "Marked as taken. Sign in to Tended to share it.";
+                } catch (Api.RefusedException e) {
+                    msg = "Couldn't record the dose. Open Tended to mark it.";
+                } catch (IOException e) {
+                    // No connection: keep it with its time. The app adds it when it opens.
+                    AlarmStore.recordOffline(c, doseId);
+                    ok = true;
+                    msg = "Marked as taken. Open Tended when you're online to share it.";
+                }
+                if (ok) {
                     AlarmStore.markHandled(c, doseId);
                     AlarmStore.removeDose(c, doseId);
                     AlarmScheduler.rescheduleAll(c);
-                } catch (Api.AuthException e) {
-                    msg = "Please sign in to Tended again to record doses.";
-                } catch (IOException e) {
-                    msg = "Couldn't record the dose. Open Tended to mark it.";
                 }
             }
             final boolean result = ok;

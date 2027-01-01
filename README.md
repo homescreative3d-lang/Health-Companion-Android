@@ -38,18 +38,50 @@ schedule and session to the native layer in `native/`, which:
   Doze, shows the next alarm on the lock screen). Clock and time-zone changes reschedule alarms.
 - **Shows a full-screen alarm over the lock screen** with an insistent sound on the alarm stream,
   plus **Taken / Snooze 5 min / Dismiss**. "Taken" records the dose through the API directly.
-- **Refreshes today's and tomorrow's doses in the background every hour** (and after each alarm),
-  so alarms keep coming even if the app is not opened for days.
-- **Reports missed reminders** that passed while the phone was off.
+- **Sets 31 days of reminders at once**, worked out on the phone. They come with or without a connection,
+  in alarm and in notification mode. Android allows 500 per app, so the nearest 400 are set and the rest
+  follow. An ended session never removes them; only signing out does.
+- **Checks itself every hour, offline too**, and collects changes made on other phones when online.
+  If reminders are about to run out it asks the person to open the app. After a restart it tells
+  them which doses were missed while the phone was off.
 - **Checks phone settings that silence alarms** (notifications, alarm channel, exact alarms,
   full-screen alarms, battery optimisation) and links straight to each fix. Signed-in users are
   reminded at most every 3 days while something needs fixing.
 
-Open **Profile → App updates & alarms** (or long-press the Tended icon) to review these
+Open **More → Settings → App updates & alarms** (or long-press the Tended icon) to review these
 settings and ring a test alarm. Delivery still depends on the user not force-stopping the app
 and the OEM's battery policies; verify on physical devices (including Samsung) while
 foregrounded, backgrounded, locked and after reboot. An alarm is a reminder, not a medication
 administration record.
+
+## Android screens
+
+The app has its own screens in this repository. The server rules stay the web app's.
+
+- `web-overlay/src/android/screens/`: one file per screen. `index.tsx` says which screen opens for which
+  address. Any address it doesn't list shows the web app's own screen with the Android bar on top.
+- `web-overlay/src/android/`: shared parts, styles, draggable sheets, tour, sharing and display settings.
+- `scripts/apply_android_ui.py`: connects them to the web app at build time and makes the dark colours.
+
+If the web app changes a line the script looks for, the build stops and names the file. Phones keep the
+last release until the script is updated.
+
+Blood pressure and sugar are stored as health records (type `lab`) with a fixed title, so they need no
+server change. Staff accounts made by a care home open the care home only.
+
+## Data on the phone, offline and sync
+
+`web-overlay/src/android/device/` keeps a copy of the data on the phone. Online, the server answers.
+Offline, the phone does (`engine.ts` follows the same rules as the server) and changes wait in line.
+
+- Each change has an id, so the server never counts one twice, and keeps the time the person tapped.
+- Two people record the same dose: the first stays, both are in the change history, and both are told.
+- Two people edit a medicine: different details are merged; for the same detail the server's stays and
+  the person is asked. Refills add up. A removed medicine stays removed.
+- People on their own can switch sync off in Settings. Being in a family or care home keeps it on.
+
+This needs the server's `/api/sync`. Without it the app works as before, online only, and sets two weeks
+of reminders instead of 31 days.
 
 ## In-app updates
 
@@ -58,7 +90,7 @@ publishes a GitHub release `v1.0.<run>` with `Tended-<version>.apk` and `update.
 
 - checks `releases/latest/download/update.json` **every 6 hours** in the background and installs
   new versions automatically (can be switched off), and
-- has a **Check for updates** button in **Profile → App updates & alarms**.
+- has a **Check for updates** button in **More → Settings → App updates & alarms**.
 
 Downloads are verified against the SHA-256 in `update.json` and installed with Android's
 PackageInstaller. Android asks the user to allow "Install unknown apps" for Tended and to confirm
